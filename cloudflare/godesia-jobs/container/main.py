@@ -131,6 +131,9 @@ R.FILE_GROUPS.update({
     "files:photos": {"base": "photos", "prefix": "", "flat": True, "lazy": True, "routes": PHOTO_ROUTES},
     "files:palaz_thumbs": {"base": "photos", "prefix": "_contrib/palaz_thumbs/",
                            "routes": ("/api/admin/palazuelos",)},
+    # Banco de preguntas (pestaña Tests): data/ no persiste en el contenedor.
+    "files:test_bank": {"base": "data", "prefix": "test_bank.json", "routes": ("/api/tests",),
+                        "seed_local": True},
 })
 replica.hold_genealogy = busy
 

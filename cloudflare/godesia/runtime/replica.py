@@ -114,17 +114,51 @@ def _py(v):
     return v.to_py() if hasattr(v, "to_py") else v
 
 
+class _PollLock:
+    """Cerrojo que espera SONDEANDO, para el Worker. Con asyncio.Lock, la petición que
+    espera la despierta un temporizador creado en el contexto de la que suelta el cerrojo;
+    si esa ya ha terminado, Cloudflare lo cancela y la otra se queda colgada (500 «code had
+    hung»). Sondeando, cada petición se despierta con sus propios temporizadores. Si una
+    petición muere con el cerrojo cogido, a los 60 s otra se lo queda."""
+
+    def __init__(self):
+        self._since = None
+
+    def locked(self):
+        return self._since is not None
+
+    async def acquire(self):
+        import time
+        while self._since is not None and time.monotonic() - self._since < 60:
+            await asyncio.sleep(0.005)
+        self._since = time.monotonic()
+
+    def release(self):
+        self._since = None
+
+    async def __aenter__(self):
+        await self.acquire()
+
+    async def __aexit__(self, *exc):
+        self.release()
+
+
+def _new_lock():
+    import sys
+    return _PollLock() if sys.platform == "emscripten" else asyncio.Lock()
+
+
 class Replica:
     def __init__(self):
         self.loaded = False
         self.snapshot_key = None
         self.versions: dict[str, int] = {}
         self.tables: dict[str, dict] = {}  # t → {db, cols, pk}
-        self.lock = asyncio.Lock()
+        self.lock = _new_lock()
         self.on_genealogy_loaded = None    # callback(sync) tras cargar/recargar la instantánea
         self.gj_applied = 0                # última entrada de _gjournal aplicada
         self.files: dict[str, dict] = {}   # grupo → {clave: (tamaño, mtime_ns)} tal como está en R2
-        self.group_locks: dict[str, asyncio.Lock] = {}
+        self.group_locks: dict = {}
         self.remote: dict[str, int] = {}   # versiones leídas por el último before()
         self.on_files_uploaded = None      # callback(grupo, claves) tras subir ficheros a R2
         # Solo en el contenedor: retener los cambios de genealogía mientras dura un trabajo
@@ -365,6 +399,11 @@ class Replica:
             # Se conserva lo que ya está igual (mismo tamaño); se baja lo que falta.
             have = self._scan(group) if target.is_dir() else {}
             todo = [k for k in keys if k not in have]
+            # Borrados en R2 por otro (p. ej. la copia final desde Railway): fuera también de
+            # aquí, pero solo los que ya estaban sincronizados (no los nuevos aún sin subir).
+            gone = set(self.files.get(group, {})) - set(keys)
+            for k in gone & set(have):
+                self._local(group, k).unlink(missing_ok=True)
         else:
             if target.is_dir():
                 import shutil
@@ -399,7 +438,7 @@ class Replica:
 
     async def _flush_files(self, env):
         for group, known in list(self.files.items()):
-            lock = self.group_locks.setdefault(group, asyncio.Lock())
+            lock = self.group_locks.setdefault(group, _new_lock())
             if lock.locked():
                 continue                    # descargándose: se sube en la siguiente vuelta
             async with lock:
@@ -438,7 +477,7 @@ class Replica:
             v = self.remote.get(g, 1)
             if g in self.files and self.versions.get(g) == v:
                 continue
-            async with self.group_locks.setdefault(g, asyncio.Lock()):
+            async with self.group_locks.setdefault(g, _new_lock()):
                 if g not in self.files or self.versions.get(g) != v:
                     await self._load_files(env, g, v)
 

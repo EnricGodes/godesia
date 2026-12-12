@@ -12,7 +12,7 @@ Qué se copia (clave en R2 = ruta relativa dentro de data/photos/):
   - _contrib/palaz_thumbs/**    miniaturas de fotos de Palazuelos
   - _contrib/suggestions/**     adjuntos de las aportaciones (Fase 2)
   - _contrib/unresolved_queries.jsonl  preguntas que el router no supo responder
-  - data/anecdotas.json, data/minibios.json → _data/ (fuera del volumen, en el repo)
+  - data/anecdotas.json, minibios.json, test_bank.json → _data/ (fuera del volumen, en el repo)
 NUNCA: _auth/, _db/ ni bases de datos (las BD van a D1 con d1_export.py).
 
 Los ficheros que cambian sin cambiar de tamaño (_contrib, _gedcom, _data) se comparan
@@ -76,9 +76,9 @@ def _wanted(rel: str) -> bool:
     return False
 
 
-DATA_FILES = ("anecdotas.json", "minibios.json")
+DATA_FILES = ("anecdotas.json", "minibios.json", "test_bank.json")
 FILE_GROUPS = ("files:photos", "files:gedcom", "files:palaz_thumbs", "files:suggestions",
-               "files:queries", "files:anecdotes", "files:minibios")
+               "files:queries", "files:anecdotes", "files:minibios", "files:test_bank")
 
 
 def _path(key: str) -> Path:
