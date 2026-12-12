@@ -1,0 +1,56 @@
+# Construye la imagen del contenedor godesia-jobs en GitHub y la despliega en
+# Cloudflare: ningún ordenador necesita Docker. Se lanza al cambiar algo que va
+# dentro de la imagen (ver cloudflare/godesia-jobs/Dockerfile.dockerignore) o a mano
+# desde la pestaña Actions («Run workflow»).
+# Secretos del repo: CLOUDFLARE_API_TOKEN y CLOUDFLARE_ACCOUNT_ID.
+name: Deploy godesia-jobs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - cloudflare/godesia-jobs/**
+      - cloudflare/godesia/runtime/replica.py
+      - backend/**
+      - scripts/**
+      - frontend/**
+      - requirements.txt
+      - data/anecdotas.json
+      - data/minibios.json
+      - data/palazuelos_map.json
+      - data/test_bank.json
+      - data/gedcom_test_bank_*.json
+      - data/gedcom_regression_baseline.json
+      - .github/workflows/deploy-godesia-jobs.yml
+  workflow_dispatch:
+
+# Un solo despliegue a la vez; uno nuevo espera a que acabe el anterior.
+concurrency:
+  group: deploy-godesia-jobs
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: cloudflare/godesia-jobs
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Dependencias del Worker
+        run: npm ci
+
+      - name: Construir y desplegar
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4.173.1 deploy

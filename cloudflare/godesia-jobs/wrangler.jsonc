@@ -1,5 +1,6 @@
 // Contenedor de trabajos de Godesia (ver src/index.js y container/).
-// Despliegue (con Docker abierto): npx wrangler deploy
+// Despliegue: GitHub Actions (.github/workflows/deploy-godesia-jobs.yml), solo al hacer push
+// a main o a mano en Actions → «Run workflow». No hace falta Docker en local.
 // Secreto: JOBS_TOKEN (el mismo en el Worker godesia).
 {
   "name": "godesia-jobs",
