@@ -6,7 +6,13 @@
   "main": "build/src/worker.py",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["python_workers", "no_handle_cross_request_promise_resolution"],
-  "workers_dev": true,
+  "workers_dev": false,
+  // Producción desde el corte (12-dic-2026). Vuelta atrás: quitar estas rutas y
+  // restaurar las del Worker godes-photos → godes.org vuelve a Railway (DNS sin tocar).
+  "routes": [
+    { "pattern": "godes.org/*", "zone_name": "godes.org" },
+    { "pattern": "www.godes.org/*", "zone_name": "godes.org" }
+  ],
   "observability": { "enabled": true },
   "limits": { "cpu_ms": 30000 },
   // Por defecto solo se suben .py y .html: las plantillas de respuesta, traducciones y
@@ -22,5 +28,5 @@
   ],
   // Rutas pesadas → contenedor de trabajos (ver runtime/worker.py CONTAINER_PREFIXES).
   "services": [{ "binding": "JOBS", "service": "godesia-jobs" }],
-  "vars": { "GODESIA_ENV": "staging" }
+  "vars": { "GODESIA_ENV": "production", "PUBLIC_BASE_URL": "https://godes.org" }
 }

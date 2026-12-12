@@ -6,11 +6,6 @@ main = "src/index.js"
 compatibility_date = "2026-10-01"
 workers_dev = false
 
-routes = [
-  { pattern = "godes.org/photos/*", zone_name = "godes.org" },
-  { pattern = "godes.org/thumbs/*", zone_name = "godes.org" },
-  { pattern = "godes.org/cemetery_photos/*", zone_name = "godes.org" },
-  { pattern = "www.godes.org/photos/*", zone_name = "godes.org" },
-  { pattern = "www.godes.org/thumbs/*", zone_name = "godes.org" },
-  { pattern = "www.godes.org/cemetery_photos/*", zone_name = "godes.org" },
-]
+# Retirado en el corte a Cloudflare (12-dic-2026): las fotos las sirve el Worker godesia
+# desde R2. Vuelta atrás a Railway: restaurar estas rutas (ver git log).
+routes = []

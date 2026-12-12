@@ -115,6 +115,15 @@ async def asgi_app(scope, receive, send):
     try:
         await replica.flush(env)
     except ConflictError as e:
+        # Una lectura (GET/HEAD) solo escribe de paso (hora de último acceso de
+        # auth._touch_last_access, que cada isolate apunta por su cuenta): si choca con
+        # otra copia, se pierde ese apunte y la página se sirve igual. La réplica ya ha
+        # descartado lo local y recargado la tabla desde D1.
+        if scope.get("method") in ("GET", "HEAD"):
+            print(f"[godesia] conflicto ignorado en lectura {scope['path']}: {e}")
+            for m in messages:
+                await send(m)
+            return
         return await _send_json(send, 409, {"error": "Otro usuario ha cambiado estos datos a la vez. "
                                                      "Vuelve a intentarlo.", "tables": str(e)})
     except Exception as e:  # noqa: BLE001
