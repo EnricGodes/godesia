@@ -38,6 +38,7 @@ import test_bank
 from admin_routes import router as admin_router, init_admin, init_log_capture
 import palazuelos_routes
 from palazuelos_routes import router as palazuelos_router, init_palazuelos
+from r2_export import router as r2_export_router  # temporal: migración a Cloudflare (Fase 1)
 import auth
 from kinship import kinship_label
 import contributions
@@ -56,6 +57,7 @@ CEMETERY_PHOTOS_DIR = DATA_DIR / "cemetery_photos"
 
 app = FastAPI(title="Godesia", description="Consulta genealógica en lenguaje natural")
 app.include_router(admin_router)
+app.include_router(r2_export_router)
 app.include_router(palazuelos_router)
 app.include_router(auth.auth_router)
 app.include_router(auth.auth_admin_router)
