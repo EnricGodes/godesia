@@ -167,6 +167,11 @@ def _run(dry_run: bool):
         res = _call("POST", "/prune", json.dumps({"prefix": "_contrib/suggestions/", "keep": keep}).encode(),
                     {"Content-Type": "application/json"})
         st["pruned"] = len(res.get("deleted", []))
+        keep = [i["key"] for i in items if "/" not in i["key"]]
+        if len(keep) > 1000:            # defensa: con el volumen vacío no se borra nada
+            res = _call("POST", "/prune", json.dumps({"prefix": "", "keep": keep}).encode(),
+                        {"Content-Type": "application/json"})
+            st["pruned_photos"] = res.get("deleted", [])
         _call("POST", "/d1/exec", json.dumps({"statements": [
             {"sql": "INSERT INTO _versions(t, v) VALUES (?, 2) ON CONFLICT(t) DO UPDATE SET v = v + 1",
              "params": [g]} for g in FILE_GROUPS]}).encode(), {"Content-Type": "application/json"})

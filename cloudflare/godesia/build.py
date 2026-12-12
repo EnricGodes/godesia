@@ -35,6 +35,8 @@ def main():
     for p in BACKEND.glob("*.py"):
         if p.stem not in SKIP_MODULES and "_old" not in p.name:
             shutil.copy(p, SRC / p.name)
+    for p in BACKEND.glob("*.pkl"):     # modelo del clasificador (el panel muestra si existe)
+        shutil.copy(p, SRC / p.name)
     for d in ("routing", "answers"):
         if (BACKEND / d).exists():
             shutil.copytree(BACKEND / d, SRC / d, ignore=shutil.ignore_patterns("__pycache__"))

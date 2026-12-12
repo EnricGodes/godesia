@@ -317,6 +317,7 @@ async def asgi(scope, receive, send):
 
 
 async def _handle(scope, receive, send, path):
+    t0 = time.time()
     try:
         await ensure_ready(path)
     except Exception as ex:  # noqa: BLE001
@@ -327,6 +328,7 @@ async def _handle(scope, receive, send, path):
     async def capture(m):
         messages.append(m)
 
+    t1 = time.time()
     try:
         await godesia.app(scope, receive, capture)
     except Exception as ex:  # noqa: BLE001
@@ -334,11 +336,16 @@ async def _handle(scope, receive, send, path):
         messages = []
         await _send_json(send, 500, {"detail": f"Error interno: {type(ex).__name__}"})
         return
+    t2 = time.time()
     try:
         await replica.flush(env)
     except ConflictError as ex:
         return await _send_json(send, 409, {"detail": "Otro usuario ha cambiado estos datos a la vez. "
                                                       "Vuelve a intentarlo.", "tables": str(ex)})
+    t3 = time.time()
+    if t3 - t0 > 1:
+        print(f"[lento] {path}: preparar {t1 - t0:.1f}s, app {t2 - t1:.1f}s, guardar {t3 - t2:.1f}s",
+              flush=True)
     for m in messages:
         await send(m)
 

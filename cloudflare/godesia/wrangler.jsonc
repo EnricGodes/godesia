@@ -11,7 +11,8 @@
   "limits": { "cpu_ms": 30000 },
   // Por defecto solo se suben .py y .html: las plantillas de respuesta, traducciones y
   // datos (.json) tienen que ir también (el código los lee como ficheros).
-  "rules": [{ "type": "Text", "globs": ["**/*.json", "**/*.txt", "**/*.csv"], "fallthrough": true }],
+  "rules": [{ "type": "Text", "globs": ["**/*.json", "**/*.txt", "**/*.csv"], "fallthrough": true },
+            { "type": "Data", "globs": ["**/*.pkl"], "fallthrough": true }],
   "assets": { "directory": "build/public", "binding": "ASSETS" },
   "d1_databases": [{ "binding": "DB", "database_name": "godesia-data",
                      "database_id": "ff72cec9-4009-430e-9c76-5016eba0e4a8", "remote": true }],
