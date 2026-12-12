@@ -11,7 +11,8 @@ import os
 import threading
 
 from database import get_setting
-from mailer import is_configured, send_email
+import mailer
+from mailer import is_configured
 
 DEFAULT_NOTIFY_EMAIL = "egodes@vasava.es"
 
@@ -45,11 +46,17 @@ def _send_async(subject, html):
 
     def _do():
         try:
-            send_email(to, subject, html)
+            mailer.send_email(to, subject, html)
         except Exception as e:
             print(f"[notify] Fallo enviando aviso: {e}")
 
-    threading.Thread(target=_do, daemon=True).start()
+    run_in_background(_do)
+
+
+def run_in_background(fn):
+    """Railway: hilo aparte. El Worker de Cloudflare (sin hilos) lo sustituye
+    (cloudflare/godesia/runtime/cf_http.py)."""
+    threading.Thread(target=fn, daemon=True).start()
 
 
 def notify_new_registration(name, email):

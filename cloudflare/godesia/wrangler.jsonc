@@ -1,0 +1,23 @@
+// Worker Python de Godesia (ver runtime/worker.py y runtime/replica.py).
+// Despliegue: python3 build.py && uv run pywrangler deploy
+// Secretos ya puestos: GEMINI_API_KEY, RESEND_API_KEY, RESEND_FROM.
+{
+  "name": "godesia",
+  "main": "build/src/worker.py",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["python_workers"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "limits": { "cpu_ms": 30000 },
+  // Por defecto solo se suben .py y .html: las plantillas de respuesta, traducciones y
+  // datos (.json) tienen que ir también (el código los lee como ficheros).
+  "rules": [{ "type": "Text", "globs": ["**/*.json", "**/*.txt", "**/*.csv"], "fallthrough": true }],
+  "assets": { "directory": "build/public", "binding": "ASSETS" },
+  "d1_databases": [{ "binding": "DB", "database_name": "godesia-data",
+                     "database_id": "ff72cec9-4009-430e-9c76-5016eba0e4a8", "remote": true }],
+  "r2_buckets": [
+    { "binding": "PHOTOS", "bucket_name": "godesia-photos", "remote": true },
+    { "binding": "DATA", "bucket_name": "godesia-data", "remote": true }
+  ],
+  "vars": { "GODESIA_ENV": "staging" }
+}

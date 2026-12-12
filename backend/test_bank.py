@@ -19,7 +19,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
-BANK_PATH = Path(__file__).parent.parent / "data" / "test_bank.json"
+import paths
+
+BANK_PATH = paths.ROOT / "data" / "test_bank.json"
 MAX_HISTORY = 25
 
 

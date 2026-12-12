@@ -32,7 +32,9 @@ from fastapi import APIRouter, Header, HTTPException
 
 router = APIRouter()
 
-PHOTOS_DIR = Path(__file__).parent.parent / "data" / "photos"
+import paths
+
+PHOTOS_DIR = paths.ROOT / "data" / "photos"
 BATCH = 400
 WORKERS = 4
 UA = "godesia-r2-export/1.0"

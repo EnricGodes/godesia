@@ -1,0 +1,5 @@
+build/
+python_modules/
+.venv/
+.venv-workers/
+uv.lock

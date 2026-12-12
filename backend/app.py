@@ -49,7 +49,8 @@ import llm_anonymizer
 import llm_quota
 from geocode_utils import normalize_place, build_queries, geocode_with_cache
 
-BASE_DIR = Path(__file__).parent.parent
+import paths
+BASE_DIR = paths.ROOT
 DATA_DIR = BASE_DIR / "data"
 PHOTOS_DIR = DATA_DIR / "photos"
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -270,7 +271,7 @@ async def query_confirm(req: ConfirmRequest, request: Request):
         # BD en este hilo (la conexión no se comparte); solo la red va a otro
         # hilo para no bloquear el servidor mientras Gemini piensa.
         anon, system, contents = llm_anonymizer.build_request(db_conn, question, req.history, lang)
-        text, usage = await asyncio.to_thread(gemini_client.generate, system, contents, model)
+        text, usage = await gemini_client.agenerate(system, contents, model)
         result = llm_anonymizer.finish(db_conn, anon, text)
     except llm_anonymizer.AnonymizationError as e:
         llm_quota.record(db_conn, user, question, lang, model, None, "anon_blocked", str(e))
@@ -998,7 +999,7 @@ async def api_default_photo(
 
 @app.get("/api/minibio/{person_id}")
 async def api_get_minibio(person_id: str, lang: str = "es"):
-    p = Path(__file__).parent.parent / "data" / "minibios.json"
+    p = BASE_DIR / "data" / "minibios.json"
     if not p.exists():
         return {}
     try:

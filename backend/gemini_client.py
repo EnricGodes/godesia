@@ -52,11 +52,9 @@ def _thinking_config(model):
     return {"thinkingLevel": "minimal"}
 
 
-def generate(system, contents, model=DEFAULT_MODEL, max_output_tokens=800, timeout=60):
-    """Llama a generateContent. `contents` = [{"role": "user"|"model", "text": ...}].
-
-    Devuelve (texto, usage) con usage = {prompt, output, total} en tokens.
-    """
+def build_request(system, contents, model=DEFAULT_MODEL, max_output_tokens=800):
+    """(url, headers, body) de la llamada a generateContent. Lo usan generate()
+    (urllib, Railway/local) y el Worker de Cloudflare (fetch, cloudflare/godesia/runtime/cf_http.py)."""
     key = api_key()
     if not key:
         raise GeminiError("GEMINI_API_KEY no configurada")
@@ -70,32 +68,27 @@ def generate(system, contents, model=DEFAULT_MODEL, max_output_tokens=800, timeo
             "thinkingConfig": _thinking_config(model),
         },
     }
-    req = urllib.request.Request(
-        API_URL.format(model=model),
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": key,
-            # urllib sin User-Agent propio lo bloquean algunos frentes (Cloudflare 1010).
-            "User-Agent": "Godesia/1.0 (+https://godes.org)",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": key,
+        # urllib sin User-Agent propio lo bloquean algunos frentes (Cloudflare 1010).
+        "User-Agent": "Godesia/1.0 (+https://godes.org)",
+    }
+    return API_URL.format(model=model), headers, json.dumps(body).encode("utf-8")
+
+
+def parse_response(status, raw, model=DEFAULT_MODEL):
+    """Interpreta la respuesta HTTP: devuelve (texto, usage) o lanza GeminiError."""
+    if status != 200:
         detail = ""
         try:
-            detail = json.loads(e.read().decode("utf-8")).get("error", {}).get("message", "")
+            detail = json.loads(raw.decode("utf-8")).get("error", {}).get("message", "")
         except Exception:
             pass
-        if e.code == 429:
+        if status == 429:
             raise GeminiRateLimited(detail or "rate limited")
-        raise GeminiError(f"HTTP {e.code}: {detail[:300]}")
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise GeminiError(f"red: {e}")
-
+        raise GeminiError(f"HTTP {status}: {detail[:300]}")
+    data = json.loads(raw.decode("utf-8"))
     meta = data.get("usageMetadata") or {}
     usage = {
         "prompt": int(meta.get("promptTokenCount") or 0),
@@ -112,3 +105,26 @@ def generate(system, contents, model=DEFAULT_MODEL, max_output_tokens=800, timeo
         err.usage = usage
         raise err
     return text, usage
+
+
+async def agenerate(system, contents, model=DEFAULT_MODEL, max_output_tokens=800):
+    """generate() sin bloquear el servidor: en Railway, en un hilo aparte. El Worker
+    de Cloudflare la sustituye por una versión con fetch (runtime/cf_http.py)."""
+    import asyncio
+    return await asyncio.to_thread(generate, system, contents, model, max_output_tokens)
+
+
+def generate(system, contents, model=DEFAULT_MODEL, max_output_tokens=800, timeout=60):
+    """Llama a generateContent. `contents` = [{"role": "user"|"model", "text": ...}].
+
+    Devuelve (texto, usage) con usage = {prompt, output, total} en tokens.
+    """
+    url, headers, body = build_request(system, contents, model, max_output_tokens)
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return parse_response(resp.status, resp.read(), model)
+    except urllib.error.HTTPError as e:
+        return parse_response(e.code, e.read(), model)
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise GeminiError(f"red: {e}")

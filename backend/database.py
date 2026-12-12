@@ -8,6 +8,8 @@ import unicodedata
 from datetime import date, timedelta
 from pathlib import Path
 
+import paths as _paths
+
 def _normalize_accent(text: str) -> str:
     """Normalize text by removing accents and lowercasing for accent-insensitive search."""
     if not text:
@@ -701,7 +703,7 @@ def _seed_palazuelos_map(conn):
         count = conn.execute("SELECT COUNT(*) FROM palazuelos_map WHERE match_type IN ('manual','rejected')").fetchone()[0]
         if count > 0:
             return  # Already has human decisions — don't overwrite
-        json_path = Path(__file__).parent.parent / "data" / "palazuelos_map.json"
+        json_path = _paths.ROOT / "data" / "palazuelos_map.json"
         if not json_path.exists():
             return
         entries = json.loads(json_path.read_text(encoding="utf-8"))
@@ -1229,7 +1231,7 @@ def get_branch_descendants(conn, person_ids):
 
 def get_random_anecdota():
     """Return a random entry from data/anecdotas.json."""
-    path = Path(__file__).parent.parent / "data" / "anecdotas.json"
+    path = _paths.ROOT / "data" / "anecdotas.json"
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -1427,6 +1429,16 @@ def get_dashboard_data(conn):
         "in_memoriam": in_memoriam,
         "anecdota": anecdota,
     }
+
+
+def _stored_photo_dims(conn, filename):
+    """(ancho, alto) guardados en la instantánea (tabla photo_dims, la crea
+    d1_export al exportar a Cloudflare, donde las fotos no están en disco)."""
+    try:
+        row = conn.execute("SELECT w, h FROM photo_dims WHERE filename = ?", (filename,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return (row[0], row[1]) if row else None
 
 
 def get_person_dossier(conn, person_id):
@@ -1733,13 +1745,13 @@ def get_person_dossier(conn, person_id):
     """, (person_id,)).fetchall()
     photos_list = []
     from thumbs import original_size
-    _photos_dir = Path(__file__).resolve().parent.parent / "data" / "photos"
+    _photos_dir = _paths.ROOT / "data" / "photos"
     for p in photos:
         p_dict = dict(p)
         p_dict['date'] = convert_date_to_spanish(p_dict.get('date'))
         if p_dict.get('position'):
             # La galería muestra una miniatura: el recuadro de cara se escala con el ancho original
-            size = original_size(_photos_dir / p_dict['filename'])
+            size = original_size(_photos_dir / p_dict['filename']) or _stored_photo_dims(conn, p_dict['filename'])
             p_dict['ow'] = size[0] if size else None
         photos_list.append(p_dict)
 
