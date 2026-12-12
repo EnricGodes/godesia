@@ -24,10 +24,56 @@ import threading
 import time
 import traceback
 from pathlib import Path
+from collections import deque
+
+# Diario del contenedor: copia de stdout/stderr en memoria, subida a R2 (DATA _jobs/container.log)
+# cada 5 s con la memoria usada, para poder ver qué pasó si el contenedor muere.
+_LOG = deque(maxlen=400)
+os.environ.setdefault("GODESIA_TRACE", "1")
+_BOOT = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+
+
+class _Tee:
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, data):
+        if data.strip():
+            _LOG.append(time.strftime("%H:%M:%S ") + data.rstrip())
+        return self.stream.write(data)
+
+    def flush(self):
+        self.stream.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+sys.stdout = _Tee(sys.stdout)
+sys.stderr = _Tee(sys.stderr)
+
+
+def _mem() -> str:
+    def rd(p):
+        try:
+            return open(p).read().strip()
+        except OSError:
+            return "?"
+    mi = {l.split(":")[0]: l.split()[1] for l in rd("/proc/meminfo").splitlines() if ":" in l}
+    st = {l.split(":")[0]: l.split()[1] for l in rd("/proc/self/status").splitlines() if ":" in l}
+    du = shutil.disk_usage("/")
+    return (f"RSS {int(st.get('VmRSS', 0)) // 1024} MB (pico {int(st.get('VmHWM', 0)) // 1024}), "
+            f"libre {int(mi.get('MemAvailable', 0)) // 1024}/{int(mi.get('MemTotal', 0)) // 1024} MB, "
+            f"disco libre {du.free // 2**20} MB, hilos {threading.active_count()}, procs {len(_procs)}")
 
 os.environ.setdefault("GODESIA_ROOT", "/app")
 ROOT = Path(os.environ["GODESIA_ROOT"])
 sys.path[:0] = [str(ROOT / "container"), str(ROOT / "backend")]
+# Fotos bajo demanda, aquí y en los subprocesos Python (sitecustomize.py vía PYTHONPATH).
+os.environ["PYTHONPATH"] = os.pathsep.join(
+    [str(ROOT / "container")] + [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p])
+import lazy_photos  # noqa: E402
+lazy_photos.install()
 (ROOT / "data" / "photos" / "_contrib").mkdir(parents=True, exist_ok=True)
 # Las aportaciones recuperadas en 2026 ya están en D1: que contributions.init() no las resiembre.
 (ROOT / "data" / "photos" / "_contrib" / ".seeded_20260921").touch()
@@ -36,6 +82,7 @@ sys.path[:0] = [str(ROOT / "container"), str(ROOT / "backend")]
 _threads: list = []
 _procs: list = []
 _busy_since = None
+_inflight = 0          # peticiones HTTP en curso (una puede durar minutos: arranque + fotos)
 _TRACKED_MODULES = {"admin_routes", "palazuelos_routes", "app", "photo_sync", "thumbs", "__main__", "main"}
 _orig_start = threading.Thread.start
 _orig_popen_init = subprocess.Popen.__init__
@@ -61,7 +108,7 @@ def busy():
     global _busy_since
     _threads[:] = [t for t in _threads if t.is_alive()]
     _procs[:] = [p for p in _procs if p.poll() is None]
-    now_busy = bool(_threads or _procs)
+    now_busy = bool(_threads or _procs or _inflight)
     if now_busy and _busy_since is None:
         _busy_since = time.time()
     elif not now_busy:
@@ -81,7 +128,7 @@ PHOTO_ROUTES = ("/api/admin/import", "/api/admin/photos", "/api/admin/list-photo
                 "/api/admin/niches", "/api/admin/niche-photos", "/api/admin/cemeteries", "/api/admin/classifier")
 R.FILE_GROUPS.update({
     "files:gedcom": {"base": "photos", "prefix": "_gedcom/", "routes": "*"},
-    "files:photos": {"base": "photos", "prefix": "", "flat": True, "routes": PHOTO_ROUTES},
+    "files:photos": {"base": "photos", "prefix": "", "flat": True, "lazy": True, "routes": PHOTO_ROUTES},
     "files:palaz_thumbs": {"base": "photos", "prefix": "_contrib/palaz_thumbs/",
                            "routes": ("/api/admin/palazuelos",)},
 })
@@ -206,9 +253,26 @@ async def _send_json(send, status, obj):
     await send({"type": "http.response.body", "body": json.dumps(obj, ensure_ascii=False).encode()})
 
 
+async def _push_log(last=[None]):
+    job = []
+    try:
+        import admin_routes
+        job = ["--- importación:", str(admin_routes._job.get("status")), *admin_routes._job.get("log", [])[-60:]]
+    except Exception:  # noqa: BLE001
+        pass
+    body = "\n".join([f"arranque {_BOOT}  ahora {time.strftime('%H:%M:%S')}  {_mem()}", *_LOG, *job]) + "\n"
+    if body != last[0]:
+        last[0] = body
+        await env.DATA.put(f"_jobs/container-{_BOOT}.log", body.encode())
+
+
 async def _flush_loop():
     while True:
         await asyncio.sleep(5)
+        try:
+            await _push_log()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             if replica.loaded:
                 await replica.flush(env)
@@ -244,6 +308,15 @@ async def asgi(scope, receive, send):
     if path == "/__busy":
         b = busy()
         return await _send_json(send, 200, {"busy": b, "since": _busy_since or time.time()})
+    global _inflight
+    _inflight += 1
+    try:
+        await _handle(scope, receive, send, path)
+    finally:
+        _inflight -= 1
+
+
+async def _handle(scope, receive, send, path):
     try:
         await ensure_ready(path)
     except Exception as ex:  # noqa: BLE001

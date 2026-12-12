@@ -323,9 +323,12 @@ class Replica:
         else:
             files = [f for f in target.rglob("*") if f.is_file()] if target.is_dir() else []
         out = {}
+        lazy_stamp = 946684800 * 10**9 if cfg.get("lazy") else None
         for f in files:
             st = f.stat()
-            out[kp + str(f.relative_to(root))] = (st.st_size, st.st_mtime_ns)
+            # Grupo bajo demanda: con la fecha fija es la foto de R2, bajada o no.
+            sig = (-1, lazy_stamp) if st.st_mtime_ns == lazy_stamp else (st.st_size, st.st_mtime_ns)
+            out[kp + str(f.relative_to(root))] = sig
         return out
 
     def _local(self, group, key):
@@ -369,6 +372,14 @@ class Replica:
             elif target.exists():
                 target.unlink()
             todo = keys
+        if cfg.get("lazy"):
+            # Solo en el contenedor: ficheros dispersos del tamaño real, que se bajan de R2
+            # al abrirlos (container/lazy_photos.py). No ocupan disco.
+            import lazy_photos
+            target.mkdir(parents=True, exist_ok=True)
+            for k in todo:
+                lazy_photos.make_placeholder(self._local(group, k))
+            todo = []
         sem = asyncio.Semaphore(16)
 
         async def fetch(key):
@@ -400,6 +411,9 @@ class Replica:
                     await self._load_files(env, group, remote[0]["v"])
                     raise ConflictError(group)
                 changed = [k for k, sig in now.items() if known.get(k) != sig]
+                if os.environ.get("GODESIA_TRACE") == "1":
+                    print(f"[replica] {group}: sube {len(changed)} {changed[:5]}, "
+                          f"borra {len(set(known) - set(now))}", flush=True)
                 for k in changed:
                     await env.PHOTOS.put(k, self._local(group, k).read_bytes())
                 for k in set(known) - set(now):

@@ -95,8 +95,13 @@ def _add_photo_dims(conn, st):
     los ficheros y lo necesita para escalar los recuadros de cara (thumbs.original_size)."""
     from thumbs import original_size
     conn.execute("CREATE TABLE IF NOT EXISTS photo_dims (filename TEXT PRIMARY KEY, w INTEGER, h INTEGER)")
+    # Incremental: las medidas que ya trae la copia (instantánea anterior) se conservan;
+    # en el contenedor de Cloudflare medir una foto es bajarla de R2.
+    conn.execute("DELETE FROM photo_dims WHERE filename NOT IN (SELECT filename FROM photos "
+                 "WHERE filename IS NOT NULL)")
     names = [r[0] for r in conn.execute(
-        "SELECT DISTINCT filename FROM photos WHERE filename IS NOT NULL AND lower(filename) NOT LIKE '%.pdf'")]
+        "SELECT DISTINCT filename FROM photos WHERE filename IS NOT NULL AND lower(filename) NOT LIKE '%.pdf' "
+        "AND filename NOT IN (SELECT filename FROM photo_dims)")]
     rows = []
     for name in names:
         size = original_size(PHOTOS_DIR / name)
@@ -104,7 +109,8 @@ def _add_photo_dims(conn, st):
             rows.append((name, size[0], size[1]))
     conn.executemany("INSERT OR REPLACE INTO photo_dims VALUES (?, ?, ?)", rows)
     conn.commit()
-    st["photo_dims"] = len(rows)
+    st["photo_dims"] = conn.execute("SELECT COUNT(*) FROM photo_dims").fetchone()[0]
+    st["photo_dims_new"] = len(rows)
 
 
 def _snapshot_genealogy(st):
