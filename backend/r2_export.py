@@ -10,7 +10,9 @@ Qué se copia (clave en R2 = ruta relativa dentro de data/photos/):
   - _thumbs/**                  miniaturas ya generadas
   - _gedcom/*.ged               godes.ged y palazuelos.ged
   - _contrib/palaz_thumbs/**    miniaturas de fotos de Palazuelos
-NUNCA: _auth/, _db/, bases de datos, ni el resto de _contrib/ (van en la Fase 2).
+  - _contrib/suggestions/**     adjuntos de las aportaciones (Fase 2)
+  - _contrib/unresolved_queries.jsonl  preguntas que el router no supo responder
+NUNCA: _auth/, _db/ ni bases de datos (las BD van a D1 con d1_export.py).
 
 Se activa solo si Railway tiene R2_EXPORT_TOKEN y R2_INGEST_URL; las rutas exigen la
 cabecera X-Export-Token (las /api/admin/* no piden sesión). Se borra tras el corte.
@@ -50,6 +52,8 @@ def _token_ok(token):
 def _wanted(rel: str) -> bool:
     parts = rel.split("/")
     name = parts[-1]
+    if rel == "_contrib/unresolved_queries.jsonl":
+        return True
     if name.startswith(".") or name.endswith((".db", "-wal", "-shm", ".jsonl", ".seed")):
         return False
     if len(parts) == 1:
@@ -58,7 +62,7 @@ def _wanted(rel: str) -> bool:
         return True
     if parts[0] == "_gedcom":
         return name.lower().endswith(".ged")
-    if parts[0] == "_contrib" and len(parts) > 2 and parts[1] == "palaz_thumbs":
+    if parts[0] == "_contrib" and len(parts) > 2 and parts[1] in ("palaz_thumbs", "suggestions"):
         return True
     return False
 

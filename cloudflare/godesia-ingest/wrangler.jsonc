@@ -1,4 +1,4 @@
-// Receptor temporal de la migración de fotos Railway → R2 (ver src/index.js).
+// Receptor temporal de la migración Railway → Cloudflare: fotos a R2 y BD a D1 (ver src/index.js).
 // Secreto: INGEST_TOKEN (el mismo valor que R2_EXPORT_TOKEN en Railway).
 {
   "name": "godesia-ingest",
@@ -6,5 +6,6 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "observability": { "enabled": true },
-  "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "godesia-photos" }]
+  "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "godesia-photos" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "godesia-data", "database_id": "ff72cec9-4009-430e-9c76-5016eba0e4a8" }]
 }
