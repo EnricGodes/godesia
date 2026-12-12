@@ -1,0 +1,27 @@
+// Contenedor de trabajos de Godesia (ver src/index.js y container/).
+// Despliegue (con Docker abierto): npx wrangler deploy
+// Secreto: JOBS_TOKEN (el mismo en el Worker godesia).
+{
+  "name": "godesia-jobs",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "containers": [{
+    "class_name": "GodesiaJobs",
+    "image": "./Dockerfile",
+    "image_build_context": "../..",
+    "instance_type": "basic",
+    "max_instances": 1
+  }],
+  "durable_objects": { "bindings": [{ "name": "JOBS", "class_name": "GodesiaJobs" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GodesiaJobs"] }],
+  "d1_databases": [{ "binding": "DB", "database_name": "godesia-data",
+                     "database_id": "ff72cec9-4009-430e-9c76-5016eba0e4a8" }],
+  "r2_buckets": [
+    { "binding": "PHOTOS", "bucket_name": "godesia-photos" },
+    { "binding": "DATA", "bucket_name": "godesia-data" }
+  ],
+  "kv_namespaces": [{ "binding": "GUARD", "id": "92505cc6771d48cfbd2372e0226c14fd" }],
+  "vars": { "API_URL": "https://godesia-jobs.egodes.workers.dev" }
+}

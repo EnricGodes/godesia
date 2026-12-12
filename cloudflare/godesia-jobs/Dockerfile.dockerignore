@@ -1,0 +1,18 @@
+# Lista blanca: solo lo que necesita la imagen (nada de BD, fotos ni ficheros locales sin versionar).
+*
+!requirements.txt
+!backend/**
+!scripts/**
+!frontend/**
+!data/anecdotas.json
+!data/minibios.json
+!data/palazuelos_map.json
+!data/test_bank.json
+!data/gedcom_test_bank_*.json
+!data/gedcom_regression_baseline.json
+!cloudflare/godesia/runtime/replica.py
+!cloudflare/godesia-jobs/container/**
+**/__pycache__
+**/*.db
+**/*.db-*
+backend/tests

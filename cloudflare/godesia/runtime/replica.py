@@ -46,10 +46,15 @@ DB_FILES = {
 # godesia-photos, clave = ruta dentro de data/photos, como en la Fase 1). Cada grupo
 # tiene su versión en _versions y solo se descarga en las rutas que lo usan.
 FILE_GROUPS = {
-    "files:queries": {"prefix": "_contrib/unresolved_queries.jsonl",
+    # base "photos": data/photos/<prefix> ↔ R2 <prefix>;  base "data": data/<prefix> ↔ R2 _data/<prefix>
+    # routes "*" = en todas las peticiones; seed_local = si R2 aún no lo tiene, vale la copia del
+    # paquete y se sube en el primer cambio; flat = solo ficheros sueltos del directorio (sin "_x").
+    "files:queries": {"base": "photos", "prefix": "_contrib/unresolved_queries.jsonl",
                       "routes": ("/api/query", "/api/admin/queries")},
-    "files:suggestions": {"prefix": "_contrib/suggestions/",
+    "files:suggestions": {"base": "photos", "prefix": "_contrib/suggestions/",
                           "routes": ("/api/suggestions", "/api/admin/suggestions")},
+    "files:anecdotes": {"base": "data", "prefix": "anecdotas.json", "routes": "*", "seed_local": True},
+    "files:minibios": {"base": "data", "prefix": "minibios.json", "routes": "*", "seed_local": True},
 }
 AUTH_TABLES = {"users", "sessions", "password_resets"}
 CONTRIB_TABLES = {"suggestions", "llm_usage", "llm_user_budget"}
@@ -76,11 +81,24 @@ def _q(name: str) -> str:
 
 
 def _js(v):
-    """Valor Python → parámetro de D1 (None debe llegar como null, no undefined)."""
+    """Valor Python → parámetro de D1 (en el Worker, None debe llegar como null, no undefined).
+    En el contenedor (http_env.py) no hay `js` y None ya es null."""
     if v is None:
-        import js
+        try:
+            import js
+        except ImportError:
+            return None
         return js.JSON.parse("null")
     return v
+
+
+def _opts(d):
+    """dict → objeto JS para las opciones de R2 (en el contenedor se queda como dict)."""
+    try:
+        import cf_http
+    except ImportError:
+        return d
+    return cf_http._obj(d)
 
 
 async def _d1(env, sql, params=()):
@@ -105,7 +123,16 @@ class Replica:
         self.lock = asyncio.Lock()
         self.on_genealogy_loaded = None    # callback(sync) tras cargar/recargar la instantánea
         self.gj_applied = 0                # última entrada de _gjournal aplicada
-        self.files: dict[str, dict] = {}   # grupo → {rel: (tamaño, mtime_ns)} tal como está en R2
+        self.files: dict[str, dict] = {}   # grupo → {clave: (tamaño, mtime_ns)} tal como está en R2
+        self.group_locks: dict[str, asyncio.Lock] = {}
+        self.remote: dict[str, int] = {}   # versiones leídas por el último before()
+        self.on_files_uploaded = None      # callback(grupo, claves) tras subir ficheros a R2
+        # Solo en el contenedor: retener los cambios de genealogía mientras dura un trabajo
+        # (una importación cambia miles de filas) y publicar una instantánea nueva en vez
+        # de llenar el diario cuando son muchos.
+        self.hold_genealogy = None         # callable() → bool
+        self.publisher = None              # async callable(env)
+        self.publish_threshold = 300
 
     # ── carga ────────────────────────────────────────────────────────────────
     async def _load_snapshot(self, env, key):
@@ -273,84 +300,131 @@ class Replica:
             await self._load_table(env, t)
         self.versions = {t: versions.get(t, 1) for t in self.tables}
         self.versions["genealogy"] = versions.get("genealogy", 1)
+        self.remote = versions
         await self._load_snapshot(env, meta["snapshot_key"])
         self.loaded = True
 
     # ── ficheros reflejados en R2 ────────────────────────────────────────────
-    def _scan(self, group):
-        prefix = FILE_GROUPS[group]["prefix"]
-        base = PHOTOS / prefix
-        found = {}
-        paths = [base] if base.is_file() else (base.rglob("*") if base.is_dir() else [])
-        for f in paths:
-            if f.is_file():
-                st = f.stat()
-                found[str(f.relative_to(PHOTOS))] = (st.st_size, st.st_mtime_ns)
-        return found
+    @staticmethod
+    def _base(group):
+        cfg = FILE_GROUPS[group]
+        return (DATA, "_data/") if cfg["base"] == "data" else (PHOTOS, "")
 
-    async def _load_files(self, env, group, version):
-        prefix = FILE_GROUPS[group]["prefix"]
+    def _scan(self, group):
+        """{clave R2: (tamaño, mtime_ns)} de lo que hay ahora en el disco."""
+        cfg = FILE_GROUPS[group]
+        root, kp = self._base(group)
+        target = root / cfg["prefix"]
+        if cfg.get("flat"):
+            files = [f for f in target.iterdir() if f.is_file() and not f.name.startswith(("_", "."))] \
+                if target.is_dir() else []
+        elif target.is_file():
+            files = [target]
+        else:
+            files = [f for f in target.rglob("*") if f.is_file()] if target.is_dir() else []
+        out = {}
+        for f in files:
+            st = f.stat()
+            out[kp + str(f.relative_to(root))] = (st.st_size, st.st_mtime_ns)
+        return out
+
+    def _local(self, group, key):
+        root, kp = self._base(group)
+        return root / key[len(kp):]
+
+    async def _list_keys(self, env, prefix, flat=False):
         keys, cursor = [], None
         while True:
             opts = {"prefix": prefix}
+            if flat:
+                opts["delimiter"] = "/"
             if cursor:
                 opts["cursor"] = cursor
-            import cf_http
-            res = await env.PHOTOS.list(cf_http._obj(opts))
+            res = await env.PHOTOS.list(_opts(opts))
             keys += [o.key for o in res.objects]
             if not res.truncated:
                 break
             cursor = res.cursor
-        base = PHOTOS / prefix
-        if base.is_dir():
-            import shutil
-            shutil.rmtree(base)
-        elif base.exists():
-            base.unlink()
-        for key in keys:
-            obj = await env.PHOTOS.get(key)
-            if obj is None:
-                continue
-            dst = PHOTOS / key
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(bytes(_py(await obj.arrayBuffer())))
+        return keys
+
+    async def _load_files(self, env, group, version):
+        cfg = FILE_GROUPS[group]
+        root, kp = self._base(group)
+        keys = await self._list_keys(env, kp + cfg["prefix"], cfg.get("flat"))
+        if cfg.get("flat"):
+            keys = [k for k in keys if not k.rsplit("/", 1)[-1].startswith(("_", "."))]
+        target = root / cfg["prefix"]
+        if not keys and cfg.get("seed_local") and target.exists():
+            self.files[group] = {}          # la copia del paquete se subirá en el primer flush
+            self.versions[group] = version
+            return
+        if cfg.get("flat"):
+            # Se conserva lo que ya está igual (mismo tamaño); se baja lo que falta.
+            have = self._scan(group) if target.is_dir() else {}
+            todo = [k for k in keys if k not in have]
+        else:
+            if target.is_dir():
+                import shutil
+                shutil.rmtree(target)
+            elif target.exists():
+                target.unlink()
+            todo = keys
+        sem = asyncio.Semaphore(16)
+
+        async def fetch(key):
+            async with sem:
+                obj = await env.PHOTOS.get(key)
+                if obj is None:
+                    return
+                data = bytes(_py(await obj.arrayBuffer()))
+                dst = self._local(group, key)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_name(dst.name + ".part")
+                tmp.write_bytes(data)
+                tmp.replace(dst)
+        await asyncio.gather(*(fetch(k) for k in todo))
         self.files[group] = self._scan(group)
         self.versions[group] = version
 
     async def _flush_files(self, env):
         for group, known in list(self.files.items()):
-            now = self._scan(group)
-            if now == known:
-                continue
-            remote = await _d1(env, "SELECT v FROM _versions WHERE t = ?", (group,))
-            if remote and remote[0]["v"] != self.versions.get(group):
-                await self._load_files(env, group, remote[0]["v"])
-                raise ConflictError(group)
-            for rel, sig in now.items():
-                if known.get(rel) != sig:
-                    await env.PHOTOS.put(rel, (PHOTOS / rel).read_bytes())
-            for rel in set(known) - set(now):
-                await env.PHOTOS.delete(rel)
-            await env.DB.batch([
-                env.DB.prepare("INSERT INTO _cas_fail(x) SELECT 1 FROM _versions WHERE t = ? AND v <> ?")
-                .bind(group, self.versions.get(group, 1)),
-                env.DB.prepare("INSERT INTO _versions(t, v) VALUES (?, 2) "
-                               "ON CONFLICT(t) DO UPDATE SET v = v + 1").bind(group),
-            ])
-            self.files[group] = now
-            self.versions[group] = self.versions.get(group, 1) + 1
+            lock = self.group_locks.setdefault(group, asyncio.Lock())
+            if lock.locked():
+                continue                    # descargándose: se sube en la siguiente vuelta
+            async with lock:
+                now = self._scan(group)
+                if now == known:
+                    continue
+                remote = await _d1(env, "SELECT v FROM _versions WHERE t = ?", (group,))
+                if remote and remote[0]["v"] != self.versions.get(group):
+                    await self._load_files(env, group, remote[0]["v"])
+                    raise ConflictError(group)
+                changed = [k for k, sig in now.items() if known.get(k) != sig]
+                for k in changed:
+                    await env.PHOTOS.put(k, self._local(group, k).read_bytes())
+                for k in set(known) - set(now):
+                    await env.PHOTOS.delete(k)
+                await env.DB.batch([
+                    env.DB.prepare("INSERT INTO _cas_fail(x) SELECT 1 FROM _versions WHERE t = ? AND v <> ?")
+                    .bind(group, self.versions.get(group, 1)),
+                    env.DB.prepare("INSERT INTO _versions(t, v) VALUES (?, 2) "
+                                   "ON CONFLICT(t) DO UPDATE SET v = v + 1").bind(group),
+                ])
+                self.files[group] = now
+                self.versions[group] = self.versions.get(group, 1) + 1
+                if self.on_files_uploaded:
+                    self.on_files_uploaded(group, changed)
 
     async def files_for(self, env, path):
-        """Descarga (o refresca) los grupos de ficheros que usa esta ruta."""
-        groups = [g for g, cfg in FILE_GROUPS.items() if path.startswith(cfg["routes"])]
-        if not groups:
-            return
-        async with self.lock:
-            rows = await _d1(env, "SELECT t, v FROM _versions WHERE t IN (%s)" % ",".join("?" * len(groups)),
-                             groups)
-            remote = {r["t"]: r["v"] for r in rows}
-            for g in groups:
-                v = remote.get(g, 1)
+        """Descarga (o refresca) los grupos de ficheros que usa esta ruta. Usa las
+        versiones que ya leyó before(): no hace consultas de más."""
+        for g, cfg in FILE_GROUPS.items():
+            if cfg["routes"] != "*" and not path.startswith(cfg["routes"]):
+                continue
+            v = self.remote.get(g, 1)
+            if g in self.files and self.versions.get(g) == v:
+                continue
+            async with self.group_locks.setdefault(g, asyncio.Lock()):
                 if g not in self.files or self.versions.get(g) != v:
                     await self._load_files(env, g, v)
 
@@ -365,6 +439,7 @@ class Replica:
                 await self._load_all(env)
                 return
             remote = {r["t"]: r["v"] for r in await _d1(env, "SELECT t, v FROM _versions")}
+            self.remote = remote
             changed = [t for t in self.tables if remote.get(t, 1) != self.versions.get(t)]
             if changed and os.environ.get("GODESIA_TRACE") == "1":
                 print("[replica] recarga", {t: (self.versions.get(t), remote.get(t)) for t in changed})
@@ -398,6 +473,12 @@ class Replica:
                 conn.close()
             if rows:
                 pending.append((db, rows))
+        gen = [rows for db, rows in pending if db == "genealogy"]
+        if gen and self.hold_genealogy and self.hold_genealogy():
+            pending = [x for x in pending if x[0] != "genealogy"]
+        elif gen and self.publisher and len(gen[0]) > self.publish_threshold:
+            await self.publisher(env)
+            pending = [x for x in pending if x[0] != "genealogy"]
         if not pending:
             return
         if os.environ.get("GODESIA_TRACE") == "1":
@@ -422,9 +503,22 @@ class Replica:
                     where = " AND ".join(f"{_q(c)} = ?" for c in info["pk"])
                     stmts.append(env.DB.prepare(f"DELETE FROM {_q(r['t'])} WHERE {where}")
                                  .bind(*[_js(v) for v in pkv]))
-        stmts += [env.DB.prepare("UPDATE _versions SET v = v + 1 WHERE t = ?").bind(t) for t in touched]
+        bumps = [env.DB.prepare("UPDATE _versions SET v = v + 1 WHERE t = ?").bind(t) for t in touched]
         try:
-            await env.DB.batch(stmts)
+            if len(stmts) + len(bumps) <= 500:
+                await env.DB.batch(stmts + bumps)
+            else:
+                # D1 admite unas 1000 consultas por invocación: los lotes grandes (solo los
+                # hace el contenedor) van por trozos. El primero lleva el control de versión;
+                # si un trozo intermedio falla, se suben igualmente las versiones para que
+                # todas las copias relean D1 (que es la verdad) y no se queden con datos viejos.
+                chunks = [stmts[i:i + 500] for i in range(0, len(stmts), 500)]
+                await env.DB.batch(chunks[0])           # control de versión: si falla, nada escrito
+                try:
+                    for c in chunks[1:]:
+                        await env.DB.batch(c)
+                finally:
+                    await env.DB.batch(bumps)
         except Exception as e:
             # Se descarta lo local y se recargan las tablas tocadas desde D1.
             self._clear_changes(pending)

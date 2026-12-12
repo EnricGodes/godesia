@@ -124,6 +124,44 @@ async def asgi_app(scope, receive, send):
         await send(m)
 
 
-from workers import asgi  # noqa: E402
+# ── Rutas que van al contenedor de trabajos (godesia-jobs) ───────────────────────
+# Lo que necesita hilos, subprocesos, los GEDCOM, las fotos originales en disco o Pillow
+# (ver cloudflare/godesia-jobs). La petición JS original se reenvía tal cual (cuerpo en
+# streaming: un palazuelos.ged de 31 MB no pasa por la memoria de Python).
+CONTAINER_PREFIXES = (
+    "/api/admin/import", "/api/admin/people/", "/api/admin/compare", "/api/admin/classifier/run-clip",
+    "/api/admin/classifier/train", "/api/admin/dedup", "/api/admin/photos/", "/api/admin/list-photos",
+    "/api/admin/upload-photos", "/api/admin/palazuelos/", "/api/admin/geocoder", "/api/tests/",
+)
 
-Default = asgi.entrypoint(asgi_app)
+
+def to_container(method, path):
+    if path.startswith(CONTAINER_PREFIXES):
+        return True
+    if path.startswith(("/api/admin/cemeteries", "/api/admin/niches", "/api/admin/niche-photos")):
+        return method != "GET" or path.endswith("/pdf")     # subir/borrar fotos de nichos, PDF
+    return False
+
+
+async def _forward_to_jobs(env, request):
+    import js
+    from pyodide.ffi import to_js
+    jsreq = request.js_object if hasattr(request, "js_object") else request
+    headers = js.Headers.new(jsreq.headers)
+    headers.set("x-jobs-token", env.JOBS_TOKEN)
+    init = to_js({"headers": headers}, dict_converter=js.Object.fromEntries)
+    resp = await env.JOBS.fetch(js.Request.new(jsreq, init))
+    return resp.js_object if hasattr(resp, "js_object") else resp
+
+
+from urllib.parse import unquote, urlparse  # noqa: E402
+
+from workers import WorkerEntrypoint, asgi  # noqa: E402
+
+
+class Default(WorkerEntrypoint):
+    async def fetch(self, request):
+        path = unquote(urlparse(request.url).path)
+        if to_container(request.method, path) and getattr(self.env, "JOBS_TOKEN", None):
+            return await _forward_to_jobs(self.env, request)
+        return await asgi.fetch(asgi_app, request, self.env, self.ctx)

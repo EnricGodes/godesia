@@ -1,6 +1,6 @@
 // Worker Python de Godesia (ver runtime/worker.py y runtime/replica.py).
 // Despliegue: python3 build.py && uv run pywrangler deploy
-// Secretos ya puestos: GEMINI_API_KEY, RESEND_API_KEY, RESEND_FROM.
+// Secretos ya puestos: GEMINI_API_KEY, RESEND_API_KEY, RESEND_FROM, JOBS_TOKEN.
 {
   "name": "godesia",
   "main": "build/src/worker.py",
@@ -19,5 +19,7 @@
     { "binding": "PHOTOS", "bucket_name": "godesia-photos", "remote": true },
     { "binding": "DATA", "bucket_name": "godesia-data", "remote": true }
   ],
+  // Rutas pesadas → contenedor de trabajos (ver runtime/worker.py CONTAINER_PREFIXES).
+  "services": [{ "binding": "JOBS", "service": "godesia-jobs" }],
   "vars": { "GODESIA_ENV": "staging" }
 }
