@@ -4,11 +4,11 @@
  * El contenedor ejecuta el MISMO backend que Railway (FastAPI + hilos + subprocesos) para
  * lo que no cabe en el Worker Python: importar godes.ged, Palazuelos (Cabina, Crecer el
  * árbol, Comparador, comparar fotos), duplicados, ficheros de fotos, PDF de cementerios…
- * Sus datos son los mismos (D1 + R2) a través de la API interna /api/* de este Worker.
+ * Sus datos son los mismos (D1 + R2) a través de la API interna /__api/* de este Worker.
  *
  * Todas las peticiones llevan la cabecera x-jobs-token (secreto JOBS_TOKEN):
  *   - el Worker `godesia` reenvía aquí las rutas de admin pesadas (service binding JOBS);
- *   - el contenedor usa /api/d1/*, /api/r2/*, /api/r2list/* para leer y escribir datos.
+ *   - el contenedor usa /__api/d1/*, /__api/r2/*, /__api/r2list/* para leer y escribir datos.
  *
  * Gasto (Containers no tiene tope duro de Cloudflare): una sola instancia `basic`
  * (1 GiB), se duerme a los 5 min sin peticiones salvo que esté trabajando (máx. 3 h por
@@ -99,12 +99,12 @@ function bucket(env, name) {
 
 async function api(request, env, url) {
   const p = url.pathname;
-  if (request.method === 'POST' && p === '/api/d1/all') {
+  if (request.method === 'POST' && p === '/__api/d1/all') {
     const { sql, params } = await request.json();
     const r = await env.DB.prepare(sql).bind(...(params || [])).all();
     return Response.json({ results: r.results });
   }
-  if (request.method === 'POST' && p === '/api/d1/batch') {
+  if (request.method === 'POST' && p === '/__api/d1/batch') {
     const { statements } = await request.json();
     if (!Array.isArray(statements) || statements.length > 900) {
       return new Response('máx. 900 sentencias por lote', { status: 400 });
@@ -116,12 +116,12 @@ async function api(request, env, url) {
     }
     return Response.json({ ok: true });
   }
-  if (p === '/api/usage') {
+  if (p === '/__api/usage') {
     const { gibH } = await usedGibHours(env);
     return Response.json({ cycle_start: cycleStart(), gib_hours: gibH,
       limit_gib_hours: INCLUDED_GIB_H * BUDGET_SHARE, included_gib_hours: INCLUDED_GIB_H });
   }
-  let m = p.match(/^\/api\/r2list\/(PHOTOS|DATA)$/);
+  let m = p.match(/^\/__api\/r2list\/(PHOTOS|DATA)$/);
   if (m && request.method === 'GET') {
     const opts = {};
     for (const k of ['prefix', 'cursor', 'delimiter']) {
@@ -132,7 +132,7 @@ async function api(request, env, url) {
     return Response.json({ objects: res.objects.map((o) => ({ key: o.key, size: o.size })),
       truncated: res.truncated, cursor: res.truncated ? res.cursor : null });
   }
-  m = p.match(/^\/api\/r2\/(PHOTOS|DATA)\/(.+)$/);
+  m = p.match(/^\/__api\/r2\/(PHOTOS|DATA)\/(.+)$/);
   if (m) {
     const b = bucket(env, m[1]);
     const key = decodeURIComponent(m[2]);
@@ -164,7 +164,7 @@ export default {
       return new Response('forbidden', { status: 403 });
     }
     const url = new URL(request.url);
-    if (url.pathname.startsWith('/api/')) {
+    if (url.pathname.startsWith('/__api/')) {
       return api(request, env, url);
     }
     // Ruta de admin reenviada por el Worker godesia → contenedor (con presupuesto).

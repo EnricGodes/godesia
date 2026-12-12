@@ -78,8 +78,7 @@ env = http_env.Env()
 PHOTO_ROUTES = ("/api/admin/import", "/api/admin/photos", "/api/admin/list-photos", "/api/admin/upload-photos",
                 "/api/admin/dedup", "/api/admin/palazuelos/photo-compare", "/api/admin/palazuelos/download-photo",
                 "/api/admin/palazuelos/pending-photos", "/api/admin/palazuelos/backfill-tags",
-                "/api/admin/niches", "/api/admin/niche-photos", "/api/admin/cemeteries", "/api/admin/classifier",
-                "/api/admin/people")
+                "/api/admin/niches", "/api/admin/niche-photos", "/api/admin/cemeteries", "/api/admin/classifier")
 R.FILE_GROUPS.update({
     "files:gedcom": {"base": "photos", "prefix": "_gedcom/", "routes": "*"},
     "files:photos": {"base": "photos", "prefix": "", "flat": True, "routes": PHOTO_ROUTES},
@@ -223,6 +222,10 @@ async def asgi(scope, receive, send):
         while True:
             msg = await receive()
             if msg["type"] == "lifespan.startup":
+                # Hilos de sobra: la bajada de fotos (16 a la vez) no debe dejar en cola las
+                # consultas a D1 de las demás peticiones (con ¼ de vCPU el defecto son 5).
+                from concurrent.futures import ThreadPoolExecutor
+                asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=64))
                 task = asyncio.create_task(_flush_loop())
                 await send({"type": "lifespan.startup.complete"})
             elif msg["type"] == "lifespan.shutdown":

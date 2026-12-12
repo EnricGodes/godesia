@@ -438,7 +438,11 @@ class Replica:
                         os.environ[name] = v
                 await self._load_all(env)
                 return
-            remote = {r["t"]: r["v"] for r in await _d1(env, "SELECT t, v FROM _versions")}
+            # Una sola consulta por petición: versiones + instantánea vigente.
+            rows = await _d1(env, "SELECT t, v FROM _versions UNION ALL "
+                                  "SELECT '_meta:' || k, v FROM _meta WHERE k = 'snapshot_key'")
+            remote = {r["t"]: r["v"] for r in rows if not r["t"].startswith("_meta:")}
+            key = next((r["v"] for r in rows if r["t"] == "_meta:snapshot_key"), self.snapshot_key)
             self.remote = remote
             changed = [t for t in self.tables if remote.get(t, 1) != self.versions.get(t)]
             if changed and os.environ.get("GODESIA_TRACE") == "1":
@@ -448,7 +452,6 @@ class Replica:
                 for t in changed:
                     await self._load_table(env, t)
                     self.versions[t] = remote.get(t, 1)
-            key = (await _d1(env, "SELECT v FROM _meta WHERE k = 'snapshot_key'"))[0]["v"]
             if key != self.snapshot_key:
                 await self._flush_locked(env)
                 await self._load_snapshot(env, key)

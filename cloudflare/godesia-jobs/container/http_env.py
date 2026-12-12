@@ -1,7 +1,7 @@
 """Bindings de Cloudflare (D1 `DB`, R2 `PHOTOS`/`DATA`) para el contenedor, por HTTP.
 
 Imitan la parte de la API de los bindings que usa runtime/replica.py, para que la
-misma réplica funcione en el Worker (bindings de verdad) y aquí (API interna /api/*
+misma réplica funcione en el Worker (bindings de verdad) y aquí (API interna /__api/*
 del Worker godesia-jobs, cabecera x-jobs-token). Las llamadas de red van en hilos
 (asyncio.to_thread) para poder bajar ficheros en paralelo.
 """
@@ -62,7 +62,7 @@ class _Stmt:
         return _Stmt(self.sql, params)
 
     async def all(self):
-        res = await asyncio.to_thread(_json, "POST", "/api/d1/all", {"sql": self.sql, "params": self.params})
+        res = await asyncio.to_thread(_json, "POST", "/__api/d1/all", {"sql": self.sql, "params": self.params})
         return _Results(res["results"])
 
 
@@ -72,7 +72,7 @@ class _DB:
 
     async def batch(self, stmts):
         body = {"statements": [{"sql": s.sql, "params": s.params} for s in stmts]}
-        return await asyncio.to_thread(_json, "POST", "/api/d1/batch", body)
+        return await asyncio.to_thread(_json, "POST", "/__api/d1/batch", body)
 
 
 class _Obj:
@@ -95,7 +95,7 @@ class _Bucket:
         self.name = name
 
     def _path(self, key):
-        return f"/api/r2/{self.name}/" + urllib.parse.quote(key, safe="")
+        return f"/__api/r2/{self.name}/" + urllib.parse.quote(key, safe="")
 
     def get_sync(self, key):
         status, raw = request("GET", self._path(key), ok404=True)
@@ -120,7 +120,7 @@ class _Bucket:
 
     async def list(self, opts):
         qs = urllib.parse.urlencode({k: v for k, v in opts.items() if v})
-        _, raw = await asyncio.to_thread(request, "GET", f"/api/r2list/{self.name}?{qs}")
+        _, raw = await asyncio.to_thread(request, "GET", f"/__api/r2list/{self.name}?{qs}")
         return _Listed(json.loads(raw))
 
 
