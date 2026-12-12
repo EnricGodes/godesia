@@ -76,6 +76,9 @@ app.middleware("http")(i18n_pages.i18n_middleware)
 # La puerta de acceso se registra la ÚLTIMA para ser la capa MÁS EXTERNA: debe
 # gatear ANTES de que el i18n redirija/sirva páginas localizadas.
 app.middleware("http")(auth.auth_middleware)
+# Temporal (corte a Cloudflare): modo mudanza = Railway en solo lectura. La más externa.
+import r2_export as _r2_export  # noqa: E402
+app.middleware("http")(_r2_export.maintenance_middleware)
 
 db_conn = None
 router = None

@@ -12,12 +12,19 @@ Qué se copia (clave en R2 = ruta relativa dentro de data/photos/):
   - _contrib/palaz_thumbs/**    miniaturas de fotos de Palazuelos
   - _contrib/suggestions/**     adjuntos de las aportaciones (Fase 2)
   - _contrib/unresolved_queries.jsonl  preguntas que el router no supo responder
+  - data/anecdotas.json, data/minibios.json → _data/ (fuera del volumen, en el repo)
 NUNCA: _auth/, _db/ ni bases de datos (las BD van a D1 con d1_export.py).
+
+Los ficheros que cambian sin cambiar de tamaño (_contrib, _gedcom, _data) se comparan
+por MD5. Al terminar se borran de R2 los adjuntos de aportaciones que ya no existen
+aquí y se marcan en D1 (_versions) los grupos de ficheros, para que los Workers los
+vuelvan a leer.
 
 Se activa solo si Railway tiene R2_EXPORT_TOKEN y R2_INGEST_URL; las rutas exigen la
 cabecera X-Export-Token (las /api/admin/* no piden sesión). Se borra tras el corte.
 """
 
+import hashlib
 import json
 import mimetypes
 import os
@@ -69,6 +76,25 @@ def _wanted(rel: str) -> bool:
     return False
 
 
+DATA_FILES = ("anecdotas.json", "minibios.json")
+FILE_GROUPS = ("files:photos", "files:gedcom", "files:palaz_thumbs", "files:suggestions",
+               "files:queries", "files:anecdotes", "files:minibios")
+
+
+def _path(key: str) -> Path:
+    if key.startswith("_data/"):
+        return paths.ROOT / "data" / key[len("_data/"):]
+    return PHOTOS_DIR / key
+
+
+def _md5(path: Path) -> str:
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _collect():
     items = []
     for p in PHOTOS_DIR.rglob("*"):
@@ -76,6 +102,13 @@ def _collect():
             rel = p.relative_to(PHOTOS_DIR).as_posix()
             if _wanted(rel):
                 items.append({"key": rel, "size": p.stat().st_size})
+    for name in DATA_FILES:
+        p = paths.ROOT / "data" / name
+        if p.is_file():
+            items.append({"key": "_data/" + name, "size": p.stat().st_size})
+    for it in items:
+        if it["key"].startswith(("_contrib/suggestions/", "_contrib/unresolved", "_gedcom/", "_data/")):
+            it["md5"] = _md5(_path(it["key"]))
     return items
 
 
@@ -89,7 +122,7 @@ def _call(method, path, data=None, headers=None):
 
 
 def _upload(key: str):
-    path = PHOTOS_DIR / key
+    path = _path(key)
     ctype = mimetypes.guess_type(key)[0] or "application/octet-stream"
     for attempt in range(3):
         try:
@@ -129,6 +162,14 @@ def _run(dry_run: bool):
                 else:
                     st["uploaded"] += 1
                     st["uploaded_bytes"] += n
+        st["phase"] = "limpiando"
+        keep = [i["key"] for i in items if i["key"].startswith("_contrib/suggestions/")]
+        res = _call("POST", "/prune", json.dumps({"prefix": "_contrib/suggestions/", "keep": keep}).encode(),
+                    {"Content-Type": "application/json"})
+        st["pruned"] = len(res.get("deleted", []))
+        _call("POST", "/d1/exec", json.dumps({"statements": [
+            {"sql": "INSERT INTO _versions(t, v) VALUES (?, 2) ON CONFLICT(t) DO UPDATE SET v = v + 1",
+             "params": [g]} for g in FILE_GROUPS]}).encode(), {"Content-Type": "application/json"})
         st["phase"] = "terminado"
     except Exception as e:  # noqa: BLE001
         st["phase"] = "error"
@@ -159,3 +200,34 @@ def export_status(x_export_token: str = Header(None)):
     out["errors"] = out.get("errors", [])[-20:]
     out["errors_count"] = len(_state.get("errors", []))
     return out
+
+
+# ── Modo mudanza (corte a Cloudflare): Railway en solo lectura ────────────────────
+# Con el modo activo, toda petición que escribe (cualquier método que no sea GET/HEAD/
+# OPTIONS) recibe 503 salvo la propia exportación. Se guarda en el volumen para que
+# sobreviva a un reinicio. Se activa y desactiva con X-Export-Token.
+_MAINT_FILE = PHOTOS_DIR / "_contrib" / ".maintenance"
+_maint = {"on": _MAINT_FILE.exists()}
+_MAINT_EXEMPT = ("/api/admin/r2-export", "/api/admin/d1-export", "/api/admin/maintenance")
+
+
+@router.post("/api/admin/maintenance")
+def set_maintenance(on: bool, x_export_token: str = Header(None)):
+    _token_ok(x_export_token)
+    if on:
+        _MAINT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _MAINT_FILE.write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    else:
+        _MAINT_FILE.unlink(missing_ok=True)
+    _maint["on"] = on
+    return {"maintenance": on}
+
+
+async def maintenance_middleware(request, call_next):
+    if (_maint["on"] and request.method not in ("GET", "HEAD", "OPTIONS")
+            and not request.url.path.startswith(_MAINT_EXEMPT)):
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=503, content={
+            "detail": "Godesia se está mudando de servidor. Vuelve a intentarlo en unos minutos.",
+            "error": "maintenance"})
+    return await call_next(request)

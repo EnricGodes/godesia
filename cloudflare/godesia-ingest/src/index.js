@@ -2,7 +2,10 @@
  * godesia-ingest — receptor TEMPORAL de la migración Railway → Cloudflare (Fase 1).
  *
  * Railway (backend/r2_export.py) recorre su volumen data/photos/ y:
- *   POST /missing  {items:[{key,size}]}  → {missing:[key...]}  (los que R2 no tiene o con otro tamaño)
+ *   POST /missing  {items:[{key,size,md5?}]}  → {missing:[key...]}  (los que R2 no tiene, con otro
+ *                  tamaño o, si viene md5, con otro contenido)
+ *   POST /prune    {prefix, keep:[key...]} → borra lo que hay bajo prefix y no está en keep
+ *                  (solo _contrib/suggestions/: aportaciones borradas en Railway)
  *   PUT  /o/<key codificada>  (cuerpo = fichero) → lo guarda en el bucket godesia-photos
  *   POST /d1/exec   {statements:[{sql,params}]} → ejecuta en lote en la D1 godesia-data (Fase 2)
  *   GET  /d1/digest?table=X → filas y sha256 de la tabla (misma normalización que backend/d1_export.py)
@@ -32,12 +35,29 @@ export default {
       if (!Array.isArray(items) || items.length > 500) return new Response('máx. 500 por lote', { status: 400 });
       const missing = [];
       const rejected = [];
-      await Promise.all(items.map(async ({ key, size }) => {
+      await Promise.all(items.map(async ({ key, size, md5 }) => {
         if (!allowed(key)) { rejected.push(key); return; }
         const head = await env.PHOTOS.head(key);
-        if (!head || head.size !== size) missing.push(key);
+        if (!head || head.size !== size || (md5 && head.etag !== md5)) missing.push(key);
       }));
       return Response.json({ missing, rejected });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/prune') {
+      const { prefix, keep } = await request.json();
+      if (prefix !== '_contrib/suggestions/' || !Array.isArray(keep)) {
+        return new Response('prefijo no permitido', { status: 400 });
+      }
+      const keepSet = new Set(keep);
+      const gone = [];
+      let cursor;
+      do {
+        const res = await env.PHOTOS.list({ prefix, cursor });
+        for (const o of res.objects) if (!keepSet.has(o.key)) gone.push(o.key);
+        cursor = res.truncated ? res.cursor : undefined;
+      } while (cursor);
+      for (let i = 0; i < gone.length; i += 1000) await env.PHOTOS.delete(gone.slice(i, i + 1000));
+      return Response.json({ deleted: gone });
     }
 
     if (request.method === 'PUT' && url.pathname.startsWith('/o/')) {
