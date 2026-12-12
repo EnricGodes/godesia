@@ -36,6 +36,15 @@ DB_FILES = {
     "contrib": PHOTOS / "_contrib" / "contrib.db",
     "decisions": PHOTOS / "_contrib" / "decisions.db",
 }
+# Ficheros que el backend escribe en el volumen y que aquí se reflejan en R2 (bucket
+# godesia-photos, clave = ruta dentro de data/photos, como en la Fase 1). Cada grupo
+# tiene su versión en _versions y solo se descarga en las rutas que lo usan.
+FILE_GROUPS = {
+    "files:queries": {"prefix": "_contrib/unresolved_queries.jsonl",
+                      "routes": ("/api/query", "/api/admin/queries")},
+    "files:suggestions": {"prefix": "_contrib/suggestions/",
+                          "routes": ("/api/suggestions", "/api/admin/suggestions")},
+}
 AUTH_TABLES = {"users", "sessions", "password_resets"}
 CONTRIB_TABLES = {"suggestions", "llm_usage", "llm_user_budget"}
 
@@ -89,6 +98,7 @@ class Replica:
         self.tables: dict[str, dict] = {}  # t → {db, cols, pk}
         self.lock = asyncio.Lock()
         self.on_genealogy_loaded = None    # callback(sync) tras cargar/recargar la instantánea
+        self.files: dict[str, dict] = {}   # grupo → {rel: (tamaño, mtime_ns)} tal como está en R2
 
     # ── carga ────────────────────────────────────────────────────────────────
     async def _load_snapshot(self, env, key):
@@ -184,6 +194,84 @@ class Replica:
         await self._load_snapshot(env, meta["snapshot_key"])
         self.loaded = True
 
+    # ── ficheros reflejados en R2 ────────────────────────────────────────────
+    def _scan(self, group):
+        prefix = FILE_GROUPS[group]["prefix"]
+        base = PHOTOS / prefix
+        found = {}
+        paths = [base] if base.is_file() else (base.rglob("*") if base.is_dir() else [])
+        for f in paths:
+            if f.is_file():
+                st = f.stat()
+                found[str(f.relative_to(PHOTOS))] = (st.st_size, st.st_mtime_ns)
+        return found
+
+    async def _load_files(self, env, group, version):
+        prefix = FILE_GROUPS[group]["prefix"]
+        keys, cursor = [], None
+        while True:
+            opts = {"prefix": prefix}
+            if cursor:
+                opts["cursor"] = cursor
+            import cf_http
+            res = await env.PHOTOS.list(cf_http._obj(opts))
+            keys += [o.key for o in res.objects]
+            if not res.truncated:
+                break
+            cursor = res.cursor
+        base = PHOTOS / prefix
+        if base.is_dir():
+            import shutil
+            shutil.rmtree(base)
+        elif base.exists():
+            base.unlink()
+        for key in keys:
+            obj = await env.PHOTOS.get(key)
+            if obj is None:
+                continue
+            dst = PHOTOS / key
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(bytes(_py(await obj.arrayBuffer())))
+        self.files[group] = self._scan(group)
+        self.versions[group] = version
+
+    async def _flush_files(self, env):
+        for group, known in list(self.files.items()):
+            now = self._scan(group)
+            if now == known:
+                continue
+            remote = await _d1(env, "SELECT v FROM _versions WHERE t = ?", (group,))
+            if remote and remote[0]["v"] != self.versions.get(group):
+                await self._load_files(env, group, remote[0]["v"])
+                raise ConflictError(group)
+            for rel, sig in now.items():
+                if known.get(rel) != sig:
+                    await env.PHOTOS.put(rel, (PHOTOS / rel).read_bytes())
+            for rel in set(known) - set(now):
+                await env.PHOTOS.delete(rel)
+            await env.DB.batch([
+                env.DB.prepare("INSERT INTO _cas_fail(x) SELECT 1 FROM _versions WHERE t = ? AND v <> ?")
+                .bind(group, self.versions.get(group, 1)),
+                env.DB.prepare("INSERT INTO _versions(t, v) VALUES (?, 2) "
+                               "ON CONFLICT(t) DO UPDATE SET v = v + 1").bind(group),
+            ])
+            self.files[group] = now
+            self.versions[group] = self.versions.get(group, 1) + 1
+
+    async def files_for(self, env, path):
+        """Descarga (o refresca) los grupos de ficheros que usa esta ruta."""
+        groups = [g for g, cfg in FILE_GROUPS.items() if path.startswith(cfg["routes"])]
+        if not groups:
+            return
+        async with self.lock:
+            rows = await _d1(env, "SELECT t, v FROM _versions WHERE t IN (%s)" % ",".join("?" * len(groups)),
+                             groups)
+            remote = {r["t"]: r["v"] for r in rows}
+            for g in groups:
+                v = remote.get(g, 1)
+                if g not in self.files or self.versions.get(g) != v:
+                    await self._load_files(env, g, v)
+
     # ── por petición ─────────────────────────────────────────────────────────
     async def before(self, env):
         async with self.lock:
@@ -210,6 +298,7 @@ class Replica:
     async def flush(self, env):
         async with self.lock:
             await self._flush_locked(env)
+            await self._flush_files(env)
 
     async def _flush_locked(self, env):
         pending = []

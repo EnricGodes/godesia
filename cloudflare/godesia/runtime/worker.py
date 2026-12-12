@@ -20,12 +20,26 @@ from pathlib import Path
 os.environ.setdefault("GODESIA_ROOT", "/tmp/godesia")
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ["GODESIA_ROOT"])
-(ROOT / "data" / "photos").mkdir(parents=True, exist_ok=True)
-(ROOT / "docs").mkdir(parents=True, exist_ok=True)
-if not (ROOT / "frontend").exists():
+
+
+def _prepare_fs():
+    """Copia HTML/locales y JSON de datos al disco en memoria. Hay que repetirlo al
+    primer uso: Cloudflare restaura el Worker desde una instantánea de memoria tomada
+    al desplegar, y esa instantánea no incluye el disco en memoria."""
+    if (ROOT / "frontend").exists():
+        return
+    (ROOT / "data" / "photos").mkdir(parents=True, exist_ok=True)
+    (ROOT / "docs").mkdir(parents=True, exist_ok=True)
     shutil.copytree(HERE / "_bundle" / "frontend", ROOT / "frontend")
-for f in (HERE / "_bundle" / "data").glob("*"):
-    shutil.copy(f, ROOT / "data" / f.name)
+    # Las 2 aportaciones recuperadas del 21/09/2026 ya están en D1: sin esta marca,
+    # contributions.init() volvería a crearlas aunque se hubieran borrado a propósito.
+    (ROOT / "data" / "photos" / "_contrib").mkdir(parents=True, exist_ok=True)
+    (ROOT / "data" / "photos" / "_contrib" / ".seeded_20260921").touch()
+    for f in (HERE / "_bundle" / "data").glob("*"):
+        shutil.copy(f, ROOT / "data" / f.name)
+
+
+_prepare_fs()   # también ahora: StaticFiles comprueba el directorio al importar la app
 
 import json  # noqa: E402
 
@@ -42,9 +56,11 @@ godesia.app.router.on_startup.clear()
 _started_with = None   # snapshot_key con el que se ejecutó startup()
 
 
-async def _ensure_ready(env):
+async def _ensure_ready(env, path=""):
     global _started_with
+    _prepare_fs()
     await replica.before(env)
+    await replica.files_for(env, path)
     if _started_with != replica.snapshot_key:
         await godesia.startup()
         _started_with = replica.snapshot_key
@@ -68,7 +84,7 @@ async def asgi_app(scope, receive, send):
         except Exception as e:  # noqa: BLE001
             return await _send_json(send, 500, {"run_sync": False, "error": f"{type(e).__name__}: {e}"})
     try:
-        await _ensure_ready(env)
+        await _ensure_ready(env, scope["path"])
     except Exception as e:  # noqa: BLE001
         print(f"[godesia] error preparando datos: {type(e).__name__}: {e}")
         return await _send_json(send, 503, {"error": "Servicio no disponible, reintenta en unos segundos"})

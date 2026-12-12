@@ -22,7 +22,7 @@ PUBLIC = BUILD / "public"
 
 # Módulos que solo usan scripts, Railway o los trabajos pesados (contenedor).
 SKIP_MODULES = {"db_volume_migrate", "migrate_json_to_sqlite", "update_nicknames", "dedup_backfill_hashes",
-                "geocode_events", "geocode_residences", "sync_photos", "doc_classifier"}
+                "geocode_events", "geocode_residences", "sync_photos"}
 # test_bank.json (29 MB, banco de tests del admin) y fonts/ (PDF de cementerios) se quedan fuera:
 # los usan herramientas que irán al contenedor de trabajos.
 DATA_FILES = ["minibios.json", "anecdotas.json", "palazuelos_map.json"]
