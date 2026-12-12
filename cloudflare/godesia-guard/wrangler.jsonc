@@ -1,7 +1,8 @@
 // Vigilante de gasto de la cuenta de Cloudflare (ver src/index.js).
 // Despliegue: npx wrangler deploy   (desde esta carpeta)
 // Secretos (wrangler secret put): CF_API_TOKEN (solo lectura: Account Analytics + Billing),
-//                                 GUARD_TOKEN, RESEND_API_KEY (opcional).
+//                                 GUARD_TOKEN, RESEND_API_KEY y RESEND_FROM (opcionales;
+//                                 scripts/copy_railway_secret.sh los copia desde Railway).
 {
   "name": "godesia-guard",
   "main": "src/index.js",
@@ -13,7 +14,6 @@
   "kv_namespaces": [{ "binding": "GUARD", "id": "92505cc6771d48cfbd2372e0226c14fd" }],
   "vars": {
     "ACCOUNT_ID": "354ce431545e9fc37911fb93ae82bfd8",
-    "ALERT_EMAIL": "egodes@vasava.es",
-    "RESEND_FROM": "Godesia <no-reply@godes.org>"
+    "ALERT_EMAIL": "egodes@vasava.es"
   }
 }

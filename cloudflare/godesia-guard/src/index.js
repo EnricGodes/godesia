@@ -188,11 +188,11 @@ async function check(env) {
   };
 }
 
-async function notify(env, prev, cur) {
+async function notify(env, prev, cur, force = false) {
   const order = { ok: 0, warn: 1, stop: 2 };
   const worse = !prev || order[cur.level] > order[prev.level];
   const alarm = cur.reasons.some((r) => r.startsWith('AVISO'));
-  if (!(worse && cur.level !== 'ok') && cur.level !== 'stop' && !alarm) return 'sin email';
+  if (!force && !(worse && cur.level !== 'ok') && cur.level !== 'stop' && !alarm) return 'sin email';
   if (!env.RESEND_API_KEY) return 'sin RESEND_API_KEY: no se envía email';
   const rows = cur.top.map((p) => `<tr><td>${p.metric}</td><td>${p.used}</td><td>${p.included}</td><td><b>${p.pct} %</b></td></tr>`).join('');
   const html = `<p>Nivel: <b>${cur.level.toUpperCase()}</b> (trabajos de contenedor ${cur.jobs_allowed ? 'permitidos' : 'BLOQUEADOS'}).</p>
@@ -202,9 +202,9 @@ async function notify(env, prev, cur) {
   const r = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json', 'User-Agent': 'godesia-guard' },
-    body: JSON.stringify({ from: env.RESEND_FROM, to: [env.ALERT_EMAIL], subject: `[Cloudflare] Vigilante de gasto: ${cur.level.toUpperCase()}`, html }),
+    body: JSON.stringify({ from: env.RESEND_FROM, to: [env.ALERT_EMAIL], subject: `[Cloudflare] Vigilante de gasto: ${cur.level.toUpperCase()}${force ? ' (prueba)' : ''}`, html }),
   });
-  return `email ${r.status}`;
+  return `email ${r.status}${r.ok ? '' : ': ' + (await r.text()).slice(0, 200)}`;
 }
 
 async function runCheck(env) {
@@ -232,6 +232,10 @@ export default {
     }
     const { pathname } = new URL(request.url);
     if (pathname === '/run') return Response.json(await runCheck(env));
+    if (pathname === '/test-email') {
+      const cur = (await env.GUARD.get('status', 'json')) || await check(env);
+      return Response.json({ email: await notify(env, null, cur, true) });
+    }
     if (pathname === '/token-check') {
       // Diagnóstico sin revelar el token: longitud y validez según Cloudflare.
       const t = env.CF_API_TOKEN || '';
