@@ -6,6 +6,8 @@ a la BD D1 `godesia-data`, a través del Worker `godesia-ingest` (binding DB).
   POST /api/admin/d1-export?mode=dry_run   solo calcula filas y huellas locales
   POST /api/admin/d1-export?mode=import    borra y recrea las tablas en D1 y copia todo
   POST /api/admin/d1-export?mode=verify    compara filas y huella SHA-256 por tabla
+  POST /api/admin/d1-export?mode=snapshot  sube una copia de godesia.db a R2 (godesia-data/snapshots/)
+                                           y la marca como vigente en D1 (_meta.snapshot_key)
   GET  /api/admin/d1-export/status
 
 Cada BD se lee de una copia consistente (API de backup de SQLite). El esquema que
@@ -88,9 +90,31 @@ def _exec(statements):
                 time.sleep(2 * (attempt + 1))
 
 
+def _snapshot_genealogy(st):
+    """Copia consistente de godesia.db → R2, y la marca como vigente en D1."""
+    src_path = PHOTOS_DIR.parent / "godesia.db"
+    name = "godesia-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + ".db"
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = _snapshot(src_path, tmp)
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("VACUUM")
+        conn.close()
+        data = (Path(tmp) / src_path.name).read_bytes()
+    res = r2_export._call("PUT", "/snapshot/" + name, data,
+                          {"Content-Type": "application/octet-stream", "Content-Length": str(len(data))})
+    _exec([{"sql": "INSERT INTO _meta(k, v) VALUES ('snapshot_key', ?) "
+                   "ON CONFLICT(k) DO UPDATE SET v = excluded.v", "params": [res["key"]]}])
+    st.update(snapshot_key=res["key"], snapshot_bytes=res["size"])
+
+
 def _run(mode: str):
     st = _state
     try:
+        if mode == "snapshot":
+            st["phase"] = "instantánea de godesia.db"
+            _snapshot_genealogy(st)
+            st["phase"] = "terminado"
+            return
         with tempfile.TemporaryDirectory() as tmp:
             for dbname, path in SOURCES.items():
                 if not path.exists():
@@ -121,6 +145,10 @@ def _run(mode: str):
                         info["ok"] = remote.get("rows") == len(rows) and remote.get("sha256") == info["sha256"]
                     st["tables"][name] = info
                 conn.close()
+        if mode == "import":
+            # Las réplicas en memoria del Worker godesia recargan las tablas cuya versión cambia.
+            _exec([{"sql": "INSERT INTO _versions(t, v) VALUES (?, 1) ON CONFLICT(t) DO UPDATE SET v = v + 1",
+                    "params": [t]} for t in st["tables"]])
         if mode == "verify":
             st["all_ok"] = all(t.get("ok") for t in st["tables"].values())
         st["phase"] = "terminado"
@@ -135,8 +163,8 @@ def _run(mode: str):
 @router.post("/api/admin/d1-export")
 def start_d1_export(mode: str = "dry_run", x_export_token: str = Header(None)):
     r2_export._token_ok(x_export_token)
-    if mode not in ("dry_run", "import", "verify"):
-        raise HTTPException(status_code=400, detail="mode = dry_run | import | verify")
+    if mode not in ("dry_run", "import", "verify", "snapshot"):
+        raise HTTPException(status_code=400, detail="mode = dry_run | import | verify | snapshot")
     with _lock:
         if _state.get("running"):
             raise HTTPException(status_code=409, detail="Ya hay una exportación en marcha")

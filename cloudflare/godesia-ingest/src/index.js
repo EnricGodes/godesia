@@ -6,6 +6,7 @@
  *   PUT  /o/<key codificada>  (cuerpo = fichero) → lo guarda en el bucket godesia-photos
  *   POST /d1/exec   {statements:[{sql,params}]} → ejecuta en lote en la D1 godesia-data (Fase 2)
  *   GET  /d1/digest?table=X → filas y sha256 de la tabla (misma normalización que backend/d1_export.py)
+ *   PUT  /snapshot/<nombre>.db → instantánea de godesia.db en el bucket godesia-data (Fase 3)
  * Todo exige la cabecera x-ingest-token = secreto INGEST_TOKEN.
  * Nunca acepta bases de datos ni nada de _auth/ o _db/ (defensa en profundidad:
  * el exportador ya los excluye). Se borra tras el corte.
@@ -46,6 +47,13 @@ export default {
         httpMetadata: { contentType: request.headers.get('content-type') || 'application/octet-stream' },
       });
       return Response.json({ key, size: obj.size });
+    }
+
+    if (request.method === 'PUT' && url.pathname.startsWith('/snapshot/')) {
+      const name = url.pathname.slice('/snapshot/'.length);
+      if (!/^godesia-[0-9TZ-]+\.db$/.test(name)) return new Response('nombre no válido', { status: 400 });
+      const obj = await env.DATA.put(`snapshots/${name}`, request.body);
+      return Response.json({ key: `snapshots/${name}`, size: obj.size });
     }
 
     if (request.method === 'POST' && url.pathname === '/d1/exec') {

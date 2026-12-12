@@ -6,6 +6,9 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "observability": { "enabled": true },
-  "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "godesia-photos" }],
+  "r2_buckets": [
+    { "binding": "PHOTOS", "bucket_name": "godesia-photos" },
+    { "binding": "DATA", "bucket_name": "godesia-data" }
+  ],
   "d1_databases": [{ "binding": "DB", "database_name": "godesia-data", "database_id": "ff72cec9-4009-430e-9c76-5016eba0e4a8" }]
 }
