@@ -62,7 +62,13 @@ async def _ensure_ready(env, path=""):
     await replica.before(env)
     await replica.files_for(env, path)
     if _started_with != replica.snapshot_key:
-        await godesia.startup()
+        # startup() no tiene awaits dentro: corre de una vez, sin peticiones intercaladas,
+        # así que apagar la captura del diario mientras dura no se come cambios de nadie.
+        replica.set_genealogy_capture(False)
+        try:
+            await godesia.startup()
+        finally:
+            replica.set_genealogy_capture(True)
         _started_with = replica.snapshot_key
 
 

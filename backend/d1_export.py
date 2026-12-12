@@ -120,8 +120,13 @@ def _snapshot_genealogy(st):
         data = (Path(tmp) / src_path.name).read_bytes()
     res = r2_export._call("PUT", "/snapshot/" + name, data,
                           {"Content-Type": "application/octet-stream", "Content-Length": str(len(data))})
+    # Railway manda: su godesia.db ya es la verdad, así que el diario de cambios hechos
+    # desde Cloudflare (_gjournal) queda absorbido/descartado a partir de aquí.
     _exec([{"sql": "INSERT INTO _meta(k, v) VALUES ('snapshot_key', ?) "
-                   "ON CONFLICT(k) DO UPDATE SET v = excluded.v", "params": [res["key"]]}])
+                   "ON CONFLICT(k) DO UPDATE SET v = excluded.v", "params": [res["key"]]},
+           {"sql": "INSERT INTO _meta(k, v) VALUES ('snapshot_journal', "
+                   "(SELECT COALESCE(MAX(id), 0) FROM _gjournal)) "
+                   "ON CONFLICT(k) DO UPDATE SET v = excluded.v", "params": []}])
     st.update(snapshot_key=res["key"], snapshot_bytes=res["size"])
 
 

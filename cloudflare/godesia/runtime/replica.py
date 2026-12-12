@@ -19,6 +19,12 @@ versión de las tablas tocadas.
 Lecturas: al empezar cada petición, `before()` lee _versions (≈20 filas) y recarga
 solo las tablas que otro isolate haya cambiado. La instantánea se recarga si cambia
 snapshot_key (tras una importación).
+
+Genealogía: la instantánea es de solo lectura, pero algunas rutas de admin escriben en
+godesia.db (fotos, etiquetas, descartes de Palazuelos…). Esos cambios se apuntan, por
+rowid y con la fila completa, en el diario D1 `_gjournal` (versión 'genealogy'); cada
+copia lo aplica encima de la instantánea desde `_meta.snapshot_journal` (la marca de
+hasta dónde lo incluye ya la instantánea; la sube quien publica una instantánea nueva).
 """
 
 import asyncio
@@ -98,6 +104,7 @@ class Replica:
         self.tables: dict[str, dict] = {}  # t → {db, cols, pk}
         self.lock = asyncio.Lock()
         self.on_genealogy_loaded = None    # callback(sync) tras cargar/recargar la instantánea
+        self.gj_applied = 0                # última entrada de _gjournal aplicada
         self.files: dict[str, dict] = {}   # grupo → {rel: (tamaño, mtime_ns)} tal como está en R2
 
     # ── carga ────────────────────────────────────────────────────────────────
@@ -110,11 +117,85 @@ class Replica:
         tmp.write_bytes(data)
         tmp.replace(GENEALOGY)
         self.snapshot_key = key
+        self._install_genealogy_capture()
+        mark = await _d1(env, "SELECT v FROM _meta WHERE k = 'snapshot_journal'")
+        self.gj_applied = int(mark[0]["v"]) if mark else 0
+        await self._apply_journal(env)
         if self.on_genealogy_loaded:
             self.on_genealogy_loaded()
 
+    def _install_genealogy_capture(self):
+        conn = self._connect("genealogy")
+        try:
+            for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' "
+                                        "AND name LIKE '\\_cap\\_%' ESCAPE '\\'").fetchall():
+                conn.execute(f"DROP TRIGGER {_q(name)}")
+            conn.executescript("DROP TABLE IF EXISTS _sync; DROP TABLE IF EXISTS _changes;"
+                               "CREATE TABLE _sync (s INTEGER); INSERT INTO _sync VALUES (0);"
+                               "CREATE TABLE _changes (id INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT,"
+                               " op TEXT, pk TEXT, row TEXT);")
+            tables = [r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+                "AND name NOT LIKE '\\_%' ESCAPE '\\'")]
+            for t in tables:
+                cols = [c[1] for c in conn.execute(f"PRAGMA table_info({_q(t)})")]
+                obj = lambda ref: "json_object('rowid', %s.rowid, %s)" % (
+                    ref, ", ".join(f"'{c}', {ref}.{_q(c)}" for c in cols))
+                lit = "'" + t.replace("'", "''") + "'"
+                when = "WHEN (SELECT s FROM _sync) = 0"
+                conn.executescript(f"""
+                    CREATE TRIGGER {_q('_cap_' + t + '_i')} AFTER INSERT ON {_q(t)} {when} BEGIN
+                      INSERT INTO _changes(t, op, pk, row) VALUES ({lit}, 'U', json_array(NEW.rowid), {obj('NEW')});
+                    END;
+                    CREATE TRIGGER {_q('_cap_' + t + '_u')} AFTER UPDATE ON {_q(t)} {when} BEGIN
+                      INSERT INTO _changes(t, op, pk, row) SELECT {lit}, 'D', json_array(OLD.rowid), NULL
+                        WHERE OLD.rowid IS NOT NEW.rowid;
+                      INSERT INTO _changes(t, op, pk, row) VALUES ({lit}, 'U', json_array(NEW.rowid), {obj('NEW')});
+                    END;
+                    CREATE TRIGGER {_q('_cap_' + t + '_d')} AFTER DELETE ON {_q(t)} {when} BEGIN
+                      INSERT INTO _changes(t, op, pk, row) VALUES ({lit}, 'D', json_array(OLD.rowid), NULL);
+                    END;
+                """)
+            conn.commit()
+        finally:
+            conn.close()
+
+    async def _apply_journal(self, env):
+        """Aplica las entradas de _gjournal posteriores a las ya aplicadas (en orden)."""
+        rows = await _d1(env, "SELECT id, t, op, pk, row FROM _gjournal WHERE id > ? ORDER BY id",
+                         (self.gj_applied,))
+        if not rows:
+            return
+        conn = self._connect("genealogy")
+        try:
+            conn.execute("UPDATE _sync SET s = 1")
+            for r in rows:
+                t = _q(r["t"])
+                if r["op"] == "U":
+                    row = json.loads(r["row"])
+                    cols = list(row)
+                    conn.execute(f"INSERT OR REPLACE INTO {t} ({','.join(map(_q, cols))}) "
+                                 f"VALUES ({','.join('?' * len(cols))})", [row[c] for c in cols])
+                else:
+                    conn.execute(f"DELETE FROM {t} WHERE rowid = ?", (json.loads(r["pk"])[0],))
+            conn.execute("UPDATE _sync SET s = 0")
+            conn.commit()
+        finally:
+            conn.close()
+        self.gj_applied = rows[-1]["id"]
+
+    def set_genealogy_capture(self, on: bool):
+        """Durante startup() la app reescribe columnas derivadas (clasificaciones…):
+        eso no son cambios de nadie y no debe ir al diario."""
+        conn = self._connect("genealogy")
+        try:
+            conn.execute("UPDATE _sync SET s = ?", (0 if on else 1,))
+            conn.commit()
+        finally:
+            conn.close()
+
     def _connect(self, db):
-        conn = sqlite3.connect(DB_FILES[db])
+        conn = sqlite3.connect(GENEALOGY if db == "genealogy" else DB_FILES[db])
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -191,6 +272,7 @@ class Replica:
         for t in self.tables:
             await self._load_table(env, t)
         self.versions = {t: versions.get(t, 1) for t in self.tables}
+        self.versions["genealogy"] = versions.get("genealogy", 1)
         await self._load_snapshot(env, meta["snapshot_key"])
         self.loaded = True
 
@@ -293,7 +375,13 @@ class Replica:
                     self.versions[t] = remote.get(t, 1)
             key = (await _d1(env, "SELECT v FROM _meta WHERE k = 'snapshot_key'"))[0]["v"]
             if key != self.snapshot_key:
+                await self._flush_locked(env)
                 await self._load_snapshot(env, key)
+                self.versions["genealogy"] = remote.get("genealogy", 1)
+            elif remote.get("genealogy", 1) != self.versions.get("genealogy"):
+                await self._flush_locked(env)
+                await self._apply_journal(env)
+                self.versions["genealogy"] = remote.get("genealogy", 1)
 
     async def flush(self, env):
         async with self.lock:
@@ -302,7 +390,7 @@ class Replica:
 
     async def _flush_locked(self, env):
         pending = []
-        for db in DB_FILES:
+        for db in list(DB_FILES) + ["genealogy"]:
             conn = self._connect(db)
             try:
                 rows = conn.execute("SELECT id, t, op, pk, row FROM _changes ORDER BY id").fetchall()
@@ -314,11 +402,15 @@ class Replica:
             return
         if os.environ.get("GODESIA_TRACE") == "1":
             print("[replica] flush", {db: len(rows) for db, rows in pending}, self.versions_of(pending))
-        touched = sorted({r["t"] for _, rows in pending for r in rows})
+        touched = sorted({("genealogy" if db == "genealogy" else r["t"]) for db, rows in pending for r in rows})
         stmts = [env.DB.prepare("INSERT INTO _cas_fail(x) SELECT 1 FROM _versions WHERE t = ? AND v <> ?")
                  .bind(t, self.versions[t]) for t in touched]
-        for _, rows in pending:
+        for db, rows in pending:
             for r in rows:
+                if db == "genealogy":
+                    stmts.append(env.DB.prepare("INSERT INTO _gjournal(t, op, pk, row) VALUES (?, ?, ?, ?)")
+                                 .bind(r["t"], r["op"], r["pk"], _js(r["row"])))
+                    continue
                 info = self.tables[r["t"]]
                 pkv = json.loads(r["pk"])
                 if r["op"] == "U":
@@ -338,7 +430,10 @@ class Replica:
             self._clear_changes(pending)
             remote = {r["t"]: r["v"] for r in await _d1(env, "SELECT t, v FROM _versions")}
             for t in touched:
-                await self._load_table(env, t)
+                if t == "genealogy":
+                    await self._load_snapshot(env, self.snapshot_key)   # rehace la genealogía entera
+                else:
+                    await self._load_table(env, t)
                 self.versions[t] = remote.get(t, 1)
             if "CHECK constraint failed" in str(e):
                 raise ConflictError(", ".join(touched)) from e
@@ -348,7 +443,8 @@ class Replica:
             self.versions[t] += 1
 
     def versions_of(self, pending):
-        return {r["t"]: self.versions.get(r["t"]) for _, rows in pending for r in rows}
+        return {("genealogy" if db == "genealogy" else r["t"]): self.versions.get(
+            "genealogy" if db == "genealogy" else r["t"]) for db, rows in pending for r in rows}
 
     def _clear_changes(self, pending):
         for db, rows in pending:
