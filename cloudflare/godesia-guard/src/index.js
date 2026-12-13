@@ -8,8 +8,8 @@
  *   1. Lee el estado de las spend policies (gasto facturable del ciclo).
  *   2. Lee por GraphQL el uso del ciclo de TODA la cuenta, por producto.
  *   3. Lo compara con lo incluido en el plan y decide un nivel:
- *        ok    → todo por debajo del 50 %
- *        warn  → algún producto ≥ 50 %
+ *        ok    → todo por debajo del 65 %
+ *        warn  → algún producto ≥ 65 %
  *        stop  → algún producto sin tope ≥ 80 %, o cualquier gasto facturable > 0
  *   4. Guarda el resultado en KV (`status`). Godesia lo consulta antes de lanzar un
  *      trabajo de contenedor: con `jobs_allowed: false` no lanza nada.
@@ -47,7 +47,7 @@ const INCLUDED = {
 // Productos con tope duro (spend policy): solo informan, no paran trabajos.
 const CAPPED = new Set(['workers_requests', 'workers_cpu_ms', 'do_requests', 'do_duration_gbs']);
 
-const WARN = 0.5;
+const WARN = 0.65;   // el usuario pidió subirlo del 50 al 65 % (13-dic-2026)
 const STOP = 0.8;
 
 const R2_FREE_OPS = new Set(['DeleteObject', 'DeleteObjects', 'DeleteBucket', 'AbortMultipartUpload']);
@@ -196,7 +196,7 @@ async function notify(env, prev, cur, force = false) {
   if (!env.RESEND_API_KEY) return 'sin RESEND_API_KEY: no se envía email';
   const rows = cur.top.map((p) => `<tr><td>${p.metric}</td><td>${p.used}</td><td>${p.included}</td><td><b>${p.pct} %</b></td></tr>`).join('');
   const html = `<p>Nivel: <b>${cur.level.toUpperCase()}</b> (trabajos de contenedor ${cur.jobs_allowed ? 'permitidos' : 'BLOQUEADOS'}).</p>
-    <ul>${cur.reasons.map((r) => `<li>${r}</li>`).join('') || '<li>Uso por encima del 50 % en algún producto.</li>'}</ul>
+    <ul>${cur.reasons.map((r) => `<li>${r}</li>`).join('') || `<li>Uso por encima del ${WARN * 100} % en algún producto.</li>`}</ul>
     <table border="1" cellpadding="4" style="border-collapse:collapse"><tr><th>Métrica</th><th>Usado</th><th>Incluido</th><th>%</th></tr>${rows}</table>
     <p>Ciclo ${cur.period.start.slice(0, 10)} → ${cur.period.end.slice(0, 10)}. Revisa Cloudflare → Billing → Billable usage.</p>`;
   const r = await fetch('https://api.resend.com/emails', {
