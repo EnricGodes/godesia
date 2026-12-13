@@ -76,10 +76,44 @@ def _palaz_data() -> dict:
         raise HTTPException(404, "palazuelos.ged no trobat")
     mtime = ged_path.stat().st_mtime
     if _palaz_cache["data"] is None or _palaz_cache["mtime"] != mtime:
-        from gedcom_parser import parse_gedcom
-        _palaz_cache["data"] = parse_gedcom(str(ged_path))
+        _palaz_cache["data"] = _load_or_parse(ged_path)
         _palaz_cache["mtime"] = mtime
     return _palaz_cache["data"]
+
+
+def _load_or_parse(ged_path: Path) -> dict:
+    """Parsear palazuelos.ged (33k personas) cuesta ~15 s en el contenedor de Cloudflare
+    (¼ de vCPU) cada vez que despierta. Se guarda el resultado al lado
+    (palazuelos.ged.parsed: sha1 del .ged + datos, pickle comprimido) y se reutiliza si
+    el .ged no ha cambiado (~2 s). El contenedor lo sube solo a R2 con el resto de
+    _gedcom/. Cualquier fallo con la copia → se parsea como siempre."""
+    import gzip
+    import hashlib
+    import pickle
+    from gedcom_parser import parse_gedcom
+    h = hashlib.sha1()
+    with open(ged_path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    digest = h.hexdigest()
+    cache = ged_path.with_name(ged_path.name + ".parsed")
+    try:
+        if cache.exists():
+            with gzip.open(cache, "rb") as f:
+                if pickle.load(f) == digest:
+                    return pickle.load(f)
+    except Exception as e:  # noqa: BLE001
+        print(f"[palazuelos] copia parseada ilegible, se rehace: {e}")
+    data = parse_gedcom(str(ged_path))
+    try:
+        tmp = cache.with_name(cache.name + ".tmp")
+        with gzip.open(tmp, "wb", compresslevel=3) as f:
+            pickle.dump(digest, f, protocol=pickle.HIGHEST_PROTOCOL)
+            pickle.dump(data, f, protocol=pickle.HIGHEST_PROTOCOL)
+        tmp.replace(cache)
+    except Exception as e:  # noqa: BLE001
+        print(f"[palazuelos] no se pudo guardar la copia parseada: {e}")
+    return data
 
 
 # ── MyHeritage: enlaces directos a una persona en cada árbol ─────────────────

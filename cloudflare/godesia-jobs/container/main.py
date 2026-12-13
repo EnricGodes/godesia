@@ -129,8 +129,10 @@ PHOTO_ROUTES = ("/api/admin/import", "/api/admin/photos", "/api/admin/list-photo
 R.FILE_GROUPS.update({
     "files:gedcom": {"base": "photos", "prefix": "_gedcom/", "routes": "*"},
     "files:photos": {"base": "photos", "prefix": "", "flat": True, "lazy": True, "routes": PHOTO_ROUTES},
+    # Solo la comparación de fotos usa las miniaturas: bajarlas en cada ruta de Palazuelos
+    # añadía ~15 s al despertar el contenedor (p. ej. Crecer el árbol).
     "files:palaz_thumbs": {"base": "photos", "prefix": "_contrib/palaz_thumbs/",
-                           "routes": ("/api/admin/palazuelos",)},
+                           "routes": ("/api/admin/palazuelos/photo-compare",)},
     # Banco de preguntas (pestaña Tests): data/ no persiste en el contenedor.
     "files:test_bank": {"base": "data", "prefix": "test_bank.json", "routes": ("/api/tests",),
                         "seed_local": True},

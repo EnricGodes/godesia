@@ -25,3 +25,7 @@ docs/mate.ged
 
 # Caché local de wrangler (cuenta, builds)
 .wrangler/
+
+# Copia parseada de palazuelos.ged (backend/palazuelos_routes.py _load_or_parse)
+*.ged.parsed
+*.ged.parsed.tmp
