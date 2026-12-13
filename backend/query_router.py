@@ -187,6 +187,15 @@ def _tokenize_name(text: str) -> List[str]:
     return [t for t in _norm_cmp(text).split() if t]
 
 
+# Conjunción catalana entre apellidos ("Mestre i Campi"): unos nombres del árbol la
+# llevan y otros ya no ("Mestre Campi"); al buscar se ignora en los dos lados.
+_CAT_I = re.compile(r"(?<=\S)\s+i\s+(?=\S)", re.I)
+
+
+def _drop_cat_i(text: str) -> str:
+    return _CAT_I.sub(" ", text or "")
+
+
 # Variantes de nombre de pila catalán↔castellano, para un fallback de búsqueda
 # cuando el nombre escrito no coincide literalmente con el de la BD
 # (p.ej. "Ernesto Godes Hurtado" buscando "Ernest Godes Hurtado").
@@ -795,7 +804,7 @@ class QueryRouter:
         # This way "eNRÎC GÓDES mate" matches "Enric Godes Maté" without any
         # per-character regex classes. Response output still uses the original
         # (accented) `name` column from the row.
-        normalized_fragment = _sql_norm(name_fragment)
+        normalized_fragment = _sql_norm(_drop_cat_i(name_fragment))
         like_pattern = "%" + re.sub(r"\s+", "%", normalized_fragment) + "%"
         rows = self.conn.execute(
             select_cols + "FROM people WHERE NORM(name) LIKE ? ORDER BY name LIMIT ?",
@@ -815,14 +824,14 @@ class QueryRouter:
                     break
 
         # Use _norm_cmp for accent-insensitive comparison (it already strips accents)
-        query_norm = _norm_cmp(name_fragment)
-        query_tokens = set(_tokenize_name(name_fragment))
-        query_token_list = _tokenize_name(name_fragment)
+        query_norm = _norm_cmp(_drop_cat_i(name_fragment))
+        query_tokens = set(_tokenize_name(_drop_cat_i(name_fragment)))
+        query_token_list = _tokenize_name(_drop_cat_i(name_fragment))
 
         def score(row):
             rr = _as_dict(row)
-            name_norm = _norm_cmp(rr["name"])
-            tokens = set(_tokenize_name(rr["name"]))
+            name_norm = _norm_cmp(_drop_cat_i(rr["name"]))
+            tokens = set(_tokenize_name(_drop_cat_i(rr["name"])))
             s = 0
             # Coincidencia literal (acentos incluidos): manda sobre la que solo
             # coincide al despojar acentos.
