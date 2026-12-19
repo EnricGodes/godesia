@@ -7,8 +7,9 @@
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["python_workers", "no_handle_cross_request_promise_resolution"],
   "workers_dev": false,
-  // Producción desde el corte (12-dic-2026). Vuelta atrás: quitar estas rutas y
-  // restaurar las del Worker godes-photos → godes.org vuelve a Railway (DNS sin tocar).
+  // Producción desde el corte (12-dic-2026). Railway se borró el 19-dic-2026.
+  // godes.org y www son además dominios personalizados del Worker (DNS gestionado por
+  // Workers desde el 19-dic, ya sin CNAME a Railway).
   "routes": [
     { "pattern": "godes.org/*", "zone_name": "godes.org" },
     { "pattern": "www.godes.org/*", "zone_name": "godes.org" }
