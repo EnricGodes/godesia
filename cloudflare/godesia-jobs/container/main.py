@@ -83,7 +83,7 @@ _threads: list = []
 _procs: list = []
 _busy_since = None
 _inflight = 0          # peticiones HTTP en curso (una puede durar minutos: arranque + fotos)
-_TRACKED_MODULES = {"admin_routes", "palazuelos_routes", "app", "photo_sync", "thumbs", "__main__", "main"}
+_TRACKED_MODULES = {"admin_routes", "palazuelos_routes", "app", "thumbs", "__main__", "main"}
 _orig_start = threading.Thread.start
 _orig_popen_init = subprocess.Popen.__init__
 

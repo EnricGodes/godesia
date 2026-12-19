@@ -2016,7 +2016,7 @@ async def deploy_to_railway():
         )
 
     # 2. Preparar la BD (único dato que Railway lee del repo). Las fotos de nicho
-    #    están gitignored: viajan al volumen de Railway aparte (upload_photos_to_railway.py).
+    #    están gitignored.
     add = git("add", "data/godesia.db")
     if add.returncode != 0:
         raise HTTPException(status_code=500, detail=f"git add falló: {add.stderr or add.stdout}")
@@ -2823,9 +2823,8 @@ class CemeteryBody(BaseModel):
 
 
 def _cemetery_photos_dir() -> Path:
-    # Las fotos de nichos viven en data/photos/ (el ÚNICO volumen persistente de
-    # Railway), igual que las GEDCOM/Palazuelos. Así llegan a producción con el
-    # mismo script (upload_photos_to_railway.py) y NO por git. Tienen prefijo
+    # Las fotos de nichos viven en data/photos/ (en producción, el bucket R2
+    # godesia-photos), igual que las GEDCOM/Palazuelos, y NO van por git. Tienen prefijo
     # "niche_", no colisionan con las GEDCOM, y no están en la tabla `photos`.
     d = _base_dir / "data" / "photos"
     d.mkdir(parents=True, exist_ok=True)
@@ -2865,9 +2864,6 @@ def _save_niche_photo(db, niche_id: int, kind: str, upload: UploadFile) -> str:
         dest.write_bytes(raw)  # keep the original bytes if Pillow can't process them
     db.execute("INSERT INTO niche_photos (niche_id, filename, kind) VALUES (?, ?, ?)",
                (niche_id, filename, kind))
-    # En local, empuja la foto al volumen de Railway en segundo plano.
-    from photo_sync import push_photos_to_railway  # noqa: PLC0415
-    push_photos_to_railway(_cemetery_photos_dir(), [filename])
     return filename
 
 

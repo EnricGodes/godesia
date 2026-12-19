@@ -2,7 +2,7 @@
 // Despliegue: npx wrangler deploy   (desde esta carpeta)
 // Secretos (wrangler secret put): CF_API_TOKEN (solo lectura: Account Analytics + Billing),
 //                                 GUARD_TOKEN, RESEND_API_KEY y RESEND_FROM (opcionales;
-//                                 scripts/copy_railway_secret.sh los copia desde Railway).
+//                                 se copiaron desde Railway en la migración).
 {
   "name": "godesia-guard",
   "main": "src/index.js",

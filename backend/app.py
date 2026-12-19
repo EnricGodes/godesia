@@ -6,11 +6,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-# Antes de que ningún import abra la BD: en Railway data/godesia.db pasa a ser un
-# enlace a la BD del volumen (ver db_volume.py), así los deploys no borran datos.
-import db_volume
-print(f"[db] {db_volume.ensure_volume_db(Path(__file__).parent.parent)}")
-
 import re
 import shutil
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -38,8 +33,6 @@ import test_bank
 from admin_routes import router as admin_router, init_admin, init_log_capture
 import palazuelos_routes
 from palazuelos_routes import router as palazuelos_router, init_palazuelos
-from r2_export import router as r2_export_router  # temporal: migración a Cloudflare (Fase 1)
-from d1_export import router as d1_export_router  # temporal: migración a Cloudflare (Fase 2)
 import auth
 from kinship import kinship_label
 import contributions
@@ -59,8 +52,6 @@ CEMETERY_PHOTOS_DIR = DATA_DIR / "cemetery_photos"
 
 app = FastAPI(title="Godesia", description="Consulta genealógica en lenguaje natural")
 app.include_router(admin_router)
-app.include_router(r2_export_router)
-app.include_router(d1_export_router)
 app.include_router(palazuelos_router)
 app.include_router(auth.auth_router)
 app.include_router(auth.auth_admin_router)
@@ -76,9 +67,6 @@ app.middleware("http")(i18n_pages.i18n_middleware)
 # La puerta de acceso se registra la ÚLTIMA para ser la capa MÁS EXTERNA: debe
 # gatear ANTES de que el i18n redirija/sirva páginas localizadas.
 app.middleware("http")(auth.auth_middleware)
-# Temporal (corte a Cloudflare): modo mudanza = Railway en solo lectura. La más externa.
-import r2_export as _r2_export  # noqa: E402
-app.middleware("http")(_r2_export.maintenance_middleware)
 
 db_conn = None
 router = None

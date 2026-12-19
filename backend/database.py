@@ -1433,7 +1433,7 @@ def get_dashboard_data(conn):
 
 def _stored_photo_dims(conn, filename):
     """(ancho, alto) guardados en la instantánea (tabla photo_dims, la crea
-    d1_export al exportar a Cloudflare, donde las fotos no están en disco)."""
+    la instantánea que publica godesia-jobs, donde las fotos no están en disco)."""
     try:
         row = conn.execute("SELECT w, h FROM photo_dims WHERE filename = ?", (filename,)).fetchone()
     except sqlite3.OperationalError:

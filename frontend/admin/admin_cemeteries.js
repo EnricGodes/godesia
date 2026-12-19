@@ -260,7 +260,7 @@ const Cemeteries = {
     downloadCSV() {
         if (!this.current) return;
         const cem = this.current;
-        const BASE = 'https://godesia.up.railway.app/photos/';
+        const BASE = 'https://godes.org/photos/';
         const GEO_BAD = /no\s*geo|geo\s*no\s*ok|sin\s*geo|no\s*ok/i;
 
         function cleanTitle(raw) {
